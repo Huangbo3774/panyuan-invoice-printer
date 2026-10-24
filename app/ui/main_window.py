@@ -79,8 +79,9 @@ class MainWindow(QMainWindow):
         self._scan_dir: str = ""
 
         self.setWindowTitle(f"{APP_NAME} v{APP_VERSION}")
-        from .icons import app_logo
-        self.setWindowIcon(app_logo(48))
+        self._app_logo = self._load_app_logo()
+        if not self._app_logo.isNull():
+            self.setWindowIcon(self._app_logo)
         screen = QApplication.primaryScreen()
         if screen is not None:
             avail = screen.availableGeometry()
@@ -306,6 +307,20 @@ class MainWindow(QMainWindow):
         self.statusBar().addWidget(self.status_text, 1)
         self.statusBar().addPermanentWidget(self.total_label)
         self.statusBar().addPermanentWidget(self.progress)
+
+    @staticmethod
+    def _load_app_logo():
+        """应用图标：优先 assets/icon_128.png（磐远 Logo），回退程序绘制"""
+        import os as _os
+        here = _os.path.dirname(_os.path.abspath(__file__))
+        for base in (here, _os.path.dirname(_os.path.dirname(here)),
+                     _os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else here):
+            p = _os.path.join(base, "assets", "icon_128.png")
+            if _os.path.isfile(p):
+                from PySide6.QtGui import QIcon
+                return QIcon(p)
+        from .icons import app_logo
+        return app_logo(48)
 
     @staticmethod
     def _add_action(tb, text, slot, tip):
@@ -1253,6 +1268,23 @@ def main() -> int:
     install_excepthook()          # 任何未捕获异常：弹框 + 写 errors.log
     from .theme import apply_theme
     apply_theme(app)
+
+    # 磐远启动画面（OCR 等组件首次加载需数秒，splash 避免白屏感）
+    splash = None
+    from .about_dialog import _asset
+    sp = _asset("splash_1440x1080.png")
+    if sp:
+        from PySide6.QtGui import QPixmap as _QPixmap
+        from PySide6.QtWidgets import QSplashScreen
+        sp_pm = _QPixmap(sp).scaled(
+            560, 420, Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation)
+        splash = QSplashScreen(sp_pm)
+        splash.show()
+        app.processEvents()
+
     w = MainWindow()
+    if splash:
+        splash.finish(w)
     w.show()
     return app.exec()

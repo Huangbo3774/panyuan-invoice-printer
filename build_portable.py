@@ -34,7 +34,7 @@ def build():
            "--noconfirm", "--clean",
            "--onedir", "--windowed",
            "--name", NAME,
-           "--icon", "app.ico",
+           "--icon", os.path.join("assets", "app_icon.ico"),
            "--collect-all", "easyofd",
            "--collect-all", "rapidocr_onnxruntime",
            "--hidden-import", "pywin32_system32",
@@ -50,6 +50,9 @@ def build():
         src = os.path.join(ROOT, f)
         if os.path.isfile(src):
             shutil.copyfile(src, os.path.join(DIST, f))
+    assets_src = os.path.join(ROOT, "assets")
+    if os.path.isdir(assets_src):
+        shutil.copytree(assets_src, os.path.join(DIST, "assets"), dirs_exist_ok=True)
     tools_src = os.path.join(ROOT, "tools")
     if os.path.isdir(tools_src):
         shutil.copytree(tools_src, os.path.join(DIST, "tools"), dirs_exist_ok=True)

@@ -8,11 +8,25 @@ from PySide6.QtWidgets import (QApplication, QDialog, QHBoxLayout, QLabel,
                                QPushButton, QVBoxLayout)
 
 from ..config import APP_NAME, APP_VERSION
-from .icons import app_logo
 
 AUTHOR = "白马河"
 EMAIL = "562163514@qq.com"
 ADDRESS = "陕西西咸新区磐远数智科技事务所"
+
+
+def _asset(name: str):
+    """定位 assets/ 资源（源码与冻结包均可）"""
+    import os
+    import sys
+    here = os.path.dirname(os.path.abspath(__file__))
+    bases = [here, os.path.dirname(os.path.dirname(here))]
+    if getattr(sys, "frozen", False):
+        bases.append(os.path.dirname(sys.executable))
+    for b in bases:
+        p = os.path.join(b, "assets", name)
+        if os.path.isfile(p):
+            return p
+    return ""
 
 
 class AboutDialog(QDialog):
@@ -24,9 +38,14 @@ class AboutDialog(QDialog):
         lay.setContentsMargins(24, 24, 24, 20)
         lay.setSpacing(10)
 
-        head = QHBoxLayout()
+        logo_path = _asset("icon_128.png")
         logo = QLabel()
-        logo.setPixmap(app_logo(64).pixmap(64, 64))
+        if logo_path:
+            from PySide6.QtGui import QPixmap as _QPixmap
+            logo.setPixmap(_QPixmap(logo_path).scaled(
+                64, 64, Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation))
+        head = QHBoxLayout()
         head.addWidget(logo)
         head.addSpacing(12)
         title_box = QVBoxLayout()

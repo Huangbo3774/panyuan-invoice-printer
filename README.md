@@ -1,4 +1,8 @@
+<p align="center"><img src="assets/icon_128.png" width="84" alt="磐远"></p>
+
 # 磐远发票批量打印助手
+
+<p align="center"><img src="assets/lockup_dark_2400.png" width="360" alt="磐远数智"></p>
 
 **把出差发票一键变成「能交财务的东西」** —— 发票自动识别、分类、改名、生成 Excel 台账、按 A4 实际大小批量打印，一个 Windows 小工具全办了。**完全本地运行，不联网、不上传任何数据，MIT 开源免费。**
 
