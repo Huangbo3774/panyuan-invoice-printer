@@ -1,0 +1,92 @@
+# -*- coding: utf-8 -*-
+"""关于我们：作者联系方式与定制开发说明"""
+from __future__ import annotations
+
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QDesktopServices
+from PySide6.QtWidgets import (QApplication, QDialog, QHBoxLayout, QLabel,
+                               QPushButton, QVBoxLayout)
+
+from ..config import APP_NAME, APP_VERSION
+from .icons import app_logo
+
+AUTHOR = "白马河"
+EMAIL = "562163514@qq.com"
+ADDRESS = "陕西西咸新区磐远数智科技事务所"
+
+
+class AboutDialog(QDialog):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(f"关于 {APP_NAME}")
+        self.setFixedWidth(460)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(24, 24, 24, 20)
+        lay.setSpacing(10)
+
+        head = QHBoxLayout()
+        logo = QLabel()
+        logo.setPixmap(app_logo(64).pixmap(64, 64))
+        head.addWidget(logo)
+        head.addSpacing(12)
+        title_box = QVBoxLayout()
+        t1 = QLabel(APP_NAME)
+        t1.setProperty("class", "title")
+        t2 = QLabel(f"版本 {APP_VERSION} · 完全离线运行")
+        t2.setProperty("class", "dim")
+        title_box.addWidget(t1)
+        title_box.addWidget(t2)
+        head.addLayout(title_box)
+        head.addStretch(1)
+        lay.addLayout(head)
+
+        line = QLabel("─" * 46)
+        line.setProperty("class", "dim")
+        lay.addWidget(line)
+
+        def info(label, value, extra_btn=None):
+            row = QHBoxLayout()
+            k = QLabel(label)
+            k.setProperty("class", "dim")
+            k.setFixedWidth(52)
+            v = QLabel(value)
+            v.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            row.addWidget(k)
+            row.addWidget(v, 1)
+            if extra_btn is not None:
+                row.addWidget(extra_btn)
+            lay.addLayout(row)
+
+        b_copy = QPushButton("复制邮箱")
+        b_copy.clicked.connect(self._copy_email)
+        info("作者：", AUTHOR)
+        info("邮箱：", EMAIL, b_copy)
+        info("地址：", ADDRESS)
+        self.b_copy = b_copy
+
+        tip = QLabel("如需功能定制、批量部署、问题反馈或合作开发，欢迎邮件联系（附上截图和"
+                     "软件目录下的 errors.log 更容易定位问题）。")
+        tip.setProperty("class", "dim")
+        tip.setWordWrap(True)
+        lay.addWidget(tip)
+
+        bar = QHBoxLayout()
+        b_mail = QPushButton("发送邮件")
+        b_mail.setProperty("class", "primary")
+        b_mail.clicked.connect(self._send_mail)
+        b_ok = QPushButton("关闭")
+        b_ok.clicked.connect(self.accept)
+        bar.addStretch(1)
+        bar.addWidget(b_mail)
+        bar.addWidget(b_ok)
+        lay.addLayout(bar)
+
+    def _copy_email(self):
+        QApplication.clipboard().setText(EMAIL)
+        old = self.b_copy.text()
+        self.b_copy.setText("√ 已复制")
+        QTimer.singleShot(1600, lambda: self.b_copy.setText(old))
+
+    def _send_mail(self):
+        from PySide6.QtCore import QUrl
+        QDesktopServices.openUrl(QUrl(f"mailto:{EMAIL}?subject={APP_NAME}功能需求咨询"))

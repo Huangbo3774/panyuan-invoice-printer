@@ -1,0 +1,195 @@
+# -*- coding: utf-8 -*-
+"""一键命名：模板化重命名并归档到差旅文件夹。
+
+与人工操作协同的规则（灵活、不覆盖用户的劳动成果）：
+- 记录 manifest（本软件生成过的所有文件）；
+- 用户手动改名/移动过的输出文件 → 自动认领为新位置，尊重用户命名，不产生重复；
+- 用户删掉的输出文件 → 从工作副本自愈重建；
+- 只清理“自己生成且已失效”的文件，绝不碰用户手工放入的文件。"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+
+from ..models import InvoiceItem
+
+_ILLEGAL = re.compile(r'[\\/:*?"<>|\r\n\t]')
+
+
+def _manifest_path(output_dir: str) -> str:
+    return os.path.join(output_dir, "_temp", "manifest.json")
+
+
+def load_manifest(output_dir: str) -> dict:
+    p = _manifest_path(output_dir)
+    if os.path.isfile(p):
+        try:
+            with open(p, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            return {}
+    return {}
+
+
+def save_manifest(output_dir: str, manifest: dict) -> None:
+    os.makedirs(os.path.dirname(_manifest_path(output_dir)), exist_ok=True)
+    with open(_manifest_path(output_dir), "w", encoding="utf-8") as f:
+        json.dump(manifest, f, ensure_ascii=False, indent=1)
+
+
+def sanitize(name: str) -> str:
+    name = _ILLEGAL.sub("", name)
+    name = re.sub(r"\s{2,}", " ", name).strip(" .")
+    return name or "未命名"
+
+
+def fmt_amount(v: float | None) -> str:
+    if v is None:
+        return "未知金额"
+    return f"{int(v)}" if abs(v - round(v)) < 1e-6 else f"{v:.2f}"
+
+
+def build_name(item: InvoiceItem, template: str) -> str:
+    date_s = item.date.strftime("%Y%m%d") if item.date else "未识别日期"
+    tokens = {
+        "date": date_s,
+        "amount": fmt_amount(item.amount),
+        "category": item.category or "其他",
+        "content": item.content or "",
+        "seller": item.seller or "",
+        "route": (f"{item.origin}至{item.dest}" if (item.origin or item.dest) else ""),
+    }
+    name = template
+    for k, v in tokens.items():
+        name = name.replace("{" + k + "}", v)
+    name = re.sub(r"[-_ ]{2,}", "-", name)
+    return sanitize(name)
+
+
+def _md5(path: str) -> str:
+    import hashlib
+    h = hashlib.md5()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _find_moved_file(output_dir: str, old_path: str, ref_pdf: str) -> str | None:
+    """输出文件被用户移动/改名后找回来：
+    ① 同名文件仍在输出目录某处；② 内容指纹（大小+MD5）完全一致的唯一文件。
+    ref_pdf 为工作副本（输出文件是它的精确拷贝），内容比对以此为准。"""
+    if not old_path:
+        return None
+    base = os.path.basename(old_path)
+    ref_size = ref_md5 = None
+    try:
+        ref_size = os.path.getsize(ref_pdf)
+    except OSError:
+        pass
+    by_name = None
+    by_content = []
+    for root, _dirs, files in os.walk(output_dir):
+        if "_temp" in root.split(os.sep):
+            continue
+        for fn in files:
+            full = os.path.join(root, fn)
+            if by_name is None and fn == base:
+                by_name = full
+            if ref_size is not None:
+                try:
+                    if os.path.getsize(full) == ref_size:
+                        if ref_md5 is None:
+                            ref_md5 = _md5(ref_pdf)
+                        if _md5(full) == ref_md5:
+                            by_content.append(full)
+                except OSError:
+                    continue
+    if by_name:
+        return by_name
+    if len(by_content) == 1:
+        return by_content[0]
+    return None
+
+
+def apply_renames(items: list[InvoiceItem], output_dir: str,
+                  template: str, trip_labels: dict | None = None) -> dict:
+    """把工作 PDF 归档到 输出目录/差旅NN_xxx/<名称>.pdf，处理用户手动增删改移。
+    trip_labels：用户重命名过的分组名 {段号: 名称}（同步输出文件夹名）。
+    返回统计 {ok, fail, adopted, healed, cleaned}。"""
+    from .trip_grouper import build_trip_tree
+
+    manifest = load_manifest(output_dir)
+    stats = {"ok": 0, "fail": 0, "adopted": 0, "healed": 0, "cleaned": 0}
+
+    tree = build_trip_tree(items, labels=trip_labels)
+    folder_of: dict[str, str] = {}
+    for label, members in tree:
+        folder = os.path.join(output_dir, label)
+        os.makedirs(folder, exist_ok=True)
+        for it in members:
+            folder_of[it.uid] = folder
+
+    used_names: dict[str, int] = {}
+    final_paths: set[str] = set()
+
+    for it in items:
+        if not it.has_file or (it.convert_error and not it.pdf_path):
+            stats["fail"] += 1
+            continue
+        try:
+            old_final = it.final_path or manifest.get(it.uid, "")
+            base = build_name(it, template)
+            key = base.lower()
+            used_names[key] = used_names.get(key, 0) + 1
+            final = base if used_names[key] == 1 else f"{base}-{used_names[key]}"
+            folder = folder_of.get(it.uid) or output_dir
+            dest = os.path.join(folder, final + ".pdf")
+
+            # ① 用户手动移动/改名过 → 认领既有文件（尊重用户的命名）
+            if old_final and not os.path.isfile(old_final) \
+                    and os.path.isfile(it.pdf_path):
+                found = _find_moved_file(output_dir, old_final, it.pdf_path)
+                if found and os.path.abspath(found) != os.path.abspath(dest):
+                    it.final_path = found
+                    manifest[it.uid] = found
+                    final_paths.add(os.path.abspath(found))
+                    stats["adopted"] += 1
+                    stats["ok"] += 1
+                    continue
+                if found and os.path.abspath(found) == os.path.abspath(dest):
+                    old_final = found
+
+            # ② 旧输出文件与目标不同 → 删除自己的旧产物
+            if old_final and os.path.isfile(old_final) \
+                    and os.path.abspath(old_final) != os.path.abspath(dest):
+                try:
+                    os.remove(old_final)
+                except OSError:
+                    pass
+
+            # ③ 输出（copyfile 覆盖写：目标缺失=自愈重建，模板/分组变了=就地更新）
+            if os.path.abspath(dest) != os.path.abspath(it.pdf_path):
+                os.makedirs(os.path.dirname(dest), exist_ok=True)
+                shutil.copyfile(it.pdf_path, dest)
+            it.final_path = dest
+            manifest[it.uid] = dest
+            final_paths.add(os.path.abspath(dest))
+            stats["ok"] += 1
+        except Exception:
+            stats["fail"] += 1
+
+    # ④ 只清理自己生成、且已不属于任何 item 的文件（用户手工放的不在 manifest，绝不动）
+    for uid, path in list(manifest.items()):
+        if os.path.abspath(path) not in final_paths and os.path.isfile(path):
+            try:
+                os.remove(path)
+                stats["cleaned"] += 1
+            except OSError:
+                pass
+        if os.path.abspath(path) not in final_paths:
+            manifest.pop(uid)
+    save_manifest(output_dir, manifest)
+    return stats

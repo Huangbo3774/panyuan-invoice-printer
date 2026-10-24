@@ -1,0 +1,1258 @@
+# -*- coding: utf-8 -*-
+"""主窗口：左侧票据列表（按差旅分组、支持拖拽调整）+ 右侧预览与元数据编辑
+设计原则：用户在各环节的人工操作（补文件/改名/移动/排序/改字段）都被保留和
+吸收，重新扫描/命名/分段时不会推倒重来。"""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import uuid
+
+import fitz
+from PySide6.QtCore import QDate, Qt, QUrl
+from PySide6.QtGui import QAction, QDesktopServices, QImage, QPixmap
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDateEdit,
+                               QDialog, QDoubleSpinBox, QFileDialog, QFormLayout,
+                               QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
+                               QMainWindow, QMenu, QMessageBox, QProgressBar,
+                               QPushButton, QScrollArea, QSplitter, QToolBar,
+                               QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
+
+from ..config import ALL_CATEGORIES, APP_NAME, APP_VERSION, Config
+from ..core import ledger, pipeline, renamer, trip_grouper
+from ..core.pipeline import PrintWorker, ScanWorker
+from ..models import InvoiceItem, uid_for
+from .printer_dialog import PrinterDialog
+from .settings_dialog import SettingsDialog
+
+
+class TripTree(QTreeWidget):
+    """支持内部拖拽调整顺序/换段的票据树"""
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setDragDropMode(QTreeWidget.DragDropMode.InternalMove)
+        self.setSelectionMode(QTreeWidget.SelectionMode.SingleSelection)
+        self.setDefaultDropAction(Qt.DropAction.MoveAction)
+
+    def dropEvent(self, e):
+        super().dropEvent(e)
+        w = self.window()
+        if isinstance(w, MainWindow):
+            w.sync_tree_to_items()
+
+
+class MetaBar(QFrame):
+    """两行元数据工具条"""
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("metaBar")
+        self._lay = QVBoxLayout(self)
+        self._lay.setContentsMargins(10, 8, 10, 8)
+        self._lay.setSpacing(6)
+
+    def add_row(self, widgets):
+        h = QHBoxLayout()
+        h.setSpacing(8)
+        for w in widgets:
+            h.addWidget(w)
+        h.addStretch(1)
+        self._lay.addLayout(h)
+
+
+class MainWindow(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.cfg = Config()
+        self.items: list[InvoiceItem] = []
+        self.pins: set[str] = set()
+        self.trip_labels: dict[int, str] = {}   # 用户重命名的分组 {段号: 名称}
+        self.scan_worker: ScanWorker | None = None
+        self.print_worker: PrintWorker | None = None
+        self._spooler_worker = None
+        self.current: InvoiceItem | None = None
+        self.current_page = 0
+        self.zoom_mode = "fitw"
+        self._loading_meta = False
+        self.output_dir: str = ""
+        self._scan_dir: str = ""
+
+        self.setWindowTitle(f"{APP_NAME} v{APP_VERSION}")
+        from .icons import app_logo
+        self.setWindowIcon(app_logo(48))
+        screen = QApplication.primaryScreen()
+        if screen is not None:
+            avail = screen.availableGeometry()
+            self.resize(min(1320, int(avail.width() * 0.92)),
+                       min(860, int(avail.height() * 0.92)))
+        else:
+            self.resize(1320, 860)
+        self.setAcceptDrops(True)
+        self._build_ui()
+        self._load_session()
+
+    # ================================================================ UI
+    def _build_ui(self):
+        tb = QToolBar()
+        tb.setMovable(False)
+        self._add_action(tb, "📂 扫描", self.act_scan,
+                         "扫描发票文件夹；已有清单保留，只处理新增/有变化的文件")
+        add_btn = QAction("➕ 添加 ▾", tb)
+        add_btn.setToolTip("追加文件/文件夹，或手工登记一张没有电子文件的票据（如纸质出租车票）")
+        m = QMenu(tb)
+        a_f = QAction("添加文件…", tb); a_f.triggered.connect(self.act_add_files)
+        a_d = QAction("添加文件夹…", tb); a_d.triggered.connect(self.act_add_folder)
+        a_m = QAction("手工登记票据（无文件）…", tb); a_m.triggered.connect(self.act_add_manual)
+        for a in (a_f, a_d, a_m):
+            m.addAction(a)
+        add_btn.setMenu(m)
+        tb.addAction(add_btn)
+        self._add_action(tb, "🔄 重新分段", self.act_regroup,
+                         "按最新日期/间隔重新切分差旅段（手动调整保留）")
+        tb.addSeparator()
+        self._add_action(tb, "✏️ 一键命名", self.act_rename,
+                         "按模板重命名归档；你手动改过名/移动过的文件会被认领，不产生重复")
+        self._add_action(tb, "📊 生成台账", self.act_ledger, "生成 Excel 报销台账")
+        tb.addSeparator()
+        self._add_action(tb, "🖨 打印机", self.act_printers, "打印机中心：检测/连接/测试页")
+        # 一键打印：带下拉（唯一真实打印机/上次选择时自动直连，不弹选择框）
+        from PySide6.QtWidgets import QToolButton
+        btn_print = QToolButton(tb)
+        a_print = QAction("▶ 一键打印", btn_print)
+        a_print.setToolTip("按列表顺序 A4 实际大小打印。只有一台真实打印机或上次用过某台时自动直连；点右侧箭头可手动选")
+        a_print.triggered.connect(lambda: self.act_print(manual=False))
+        m_print = QMenu(btn_print)
+        a_pick = QAction("选择打印机打印…", btn_print)
+        a_pick.triggered.connect(lambda: self.act_print(manual=True))
+        m_print.addAction(a_pick)
+        m_print.addSeparator()
+        a_pdf = QAction("直接打印文件…（不进清单）", btn_print)
+        a_pdf.triggered.connect(self.act_print_files_direct)
+        m_print.addAction(a_pdf)
+        a_dir = QAction("直接打印文件夹…（按文件名顺序）", btn_print)
+        a_dir.triggered.connect(self.act_print_folder_direct)
+        m_print.addAction(a_dir)
+        btn_print.setDefaultAction(a_print)
+        btn_print.setMenu(m_print)
+        btn_print.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
+        tb.addWidget(btn_print)
+        tb.addSeparator()
+        self._add_action(tb, "📁 输出目录", self.act_open_out, "打开输出文件夹")
+        self._add_action(tb, "⚙ 设置", self.act_settings, "命名模板、分段间隔等")
+        self._add_action(tb, "❓ 关于", self.act_about, "作者与联系方式")
+        self._add_action(tb, "🗑 清空", self.act_clear, "清空当前清单（不动已生成的文件）")
+        self.addToolBar(tb)
+
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+
+        # ---------------- 左：票据清单（ZCode 式分组） ----------------
+        left = QWidget()
+        lv = QVBoxLayout(left)
+        lv.setContentsMargins(8, 8, 4, 8)
+        lv.setSpacing(6)
+        head = QHBoxLayout()
+        t = QLabel("票据清单")
+        t.setProperty("class", "title")
+        self.summary = QLabel("未扫描（可把文件/文件夹直接拖进窗口）")
+        self.summary.setProperty("class", "dim")
+        head.addWidget(t)
+        head.addStretch(1)
+        head.addWidget(self.summary)
+        lv.addLayout(head)
+
+        # 局部小工具：搜索 / 类型筛选 / 展开・收起
+        tools = QHBoxLayout()
+        tools.setSpacing(6)
+        self.edit_search = QLineEdit()
+        self.edit_search.setPlaceholderText("搜索：名称/类型/金额/日期/酒店")
+        self.edit_search.setClearButtonEnabled(True)
+        self.edit_search.textChanged.connect(self._apply_filter)
+        tools.addWidget(self.edit_search, 1)
+        self.combo_filter = QComboBox()
+        self.combo_filter.addItem("全部类型", "")
+        for _cat in ALL_CATEGORIES:
+            self.combo_filter.addItem(_cat, _cat)
+        self.combo_filter.currentIndexChanged.connect(lambda _i: self._apply_filter())
+        self.combo_filter.setMinimumWidth(86)
+        tools.addWidget(self.combo_filter)
+        from PySide6.QtWidgets import QToolButton as _TB
+        self.btn_expand = _TB(); self.btn_expand.setText("展开")
+        self.btn_expand.setToolTip("展开全部差旅分组")
+        self.btn_expand.clicked.connect(lambda: self._expand_all(True))
+        self.btn_collapse = _TB(); self.btn_collapse.setText("收起")
+        self.btn_collapse.setToolTip("收起全部差旅分组")
+        self.btn_collapse.clicked.connect(lambda: self._expand_all(False))
+        tools.addWidget(self.btn_expand)
+        tools.addWidget(self.btn_collapse)
+        lv.addLayout(tools)
+
+        self.tree = TripTree()
+        self.tree.setColumnCount(5)
+        self.tree.setHeaderLabels(["文件", "类", "金额", "日期", "印"])
+        # 列宽：文件列吃满剩余空间；类型列仅图标；打印列两个汉字宽
+        hdr = self.tree.header()
+        hdr.setStretchLastSection(False)          # 末列（打印勾选）不吃余宽
+        hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        for col, w in ((1, 34), (2, 62), (3, 66), (4, 28)):
+            hdr.setSectionResizeMode(col, QHeaderView.ResizeMode.Fixed)
+            hdr.resizeSection(col, w)
+        self.tree.setAlternatingRowColors(True)
+        self.tree.itemSelectionChanged.connect(self.on_select)
+        self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.tree.customContextMenuRequested.connect(self._tree_menu)
+        self.tree.doubleClicked.connect(lambda: self._open_external())
+        lv.addWidget(self.tree, 1)
+        splitter.addWidget(left)
+
+        # ---------------- 右：预览 + 元数据 ----------------
+        right = QWidget()
+        rv = QVBoxLayout(right)
+        rv.setContentsMargins(4, 8, 8, 8)
+        rv.setSpacing(8)
+
+        meta = MetaBar()
+
+        def lbl(s):
+            b = QLabel(s)
+            b.setProperty("class", "dim")
+            return b
+
+        self.cmb_cat = QComboBox(); self.cmb_cat.addItems(ALL_CATEGORIES)
+        self.cmb_cat.setMinimumWidth(76)
+        self.cmb_cat.setToolTip("票据类型")
+        self.spin_amount = QDoubleSpinBox(); self.spin_amount.setRange(0, 10_000_000)
+        self.spin_amount.setDecimals(2); self.spin_amount.setPrefix("¥ ")
+        self.spin_amount.setMinimumWidth(100)
+        self.dt_date = QDateEdit(calendarPopup=True); self.dt_date.setDisplayFormat("yyyy-MM-dd")
+        self.dt_date.setMinimumWidth(150)
+        self.dt_date.setToolTip("业务发生日期（乘车/乘机/入住日）")
+        self.edit_content = QLineEdit(); self.edit_content.setPlaceholderText("票据内容")
+        self.cmb_form = QComboBox(); self.cmb_form.addItems(["电子发票", "纸质发票"])
+        self.cmb_form.setToolTip("发票形式")
+        self.cmb_form.setMinimumWidth(88)
+        self.chk_print = QCheckBox("参与打印")
+        self.chk_print.setToolTip("是否参与一键打印")
+
+        self.edit_origin = QLineEdit(); self.edit_origin.setPlaceholderText("出发地")
+        self.edit_dest = QLineEdit(); self.edit_dest.setPlaceholderText("到达地")
+        self.edit_seller = QLineEdit(); self.edit_seller.setPlaceholderText("销售方/酒店")
+        self.edit_note = QLineEdit(); self.edit_note.setPlaceholderText("备注（写入台账）")
+
+        meta.add_row([lbl("类型"), self.cmb_cat, lbl("金额"), self.spin_amount,
+                      lbl("日期"), self.dt_date, self.cmb_form])
+        meta.add_row([self.chk_print, lbl("内容"), self.edit_content,
+                      lbl("行程"), self.edit_origin, lbl("→"), self.edit_dest,
+                      lbl("销售方"), self.edit_seller, lbl("备注"), self.edit_note])
+        rv.addWidget(meta)
+
+        ptool = QHBoxLayout()
+        self.page_label = QLabel("— / —")
+        self.page_label.setProperty("class", "dim")
+        b_prev = QPushButton("◀"); b_prev.setFixedWidth(34); b_prev.clicked.connect(lambda: self._nav_page(-1))
+        b_next = QPushButton("▶"); b_next.setFixedWidth(34); b_next.clicked.connect(lambda: self._nav_page(1))
+        b_fitw = QPushButton("适应宽度"); b_fitw.clicked.connect(lambda: self._set_zoom("fitw"))
+        b_100 = QPushButton("100%"); b_100.clicked.connect(lambda: self._set_zoom("100"))
+        self.btn_open = QPushButton("用系统阅读器打开")
+        self.btn_open.clicked.connect(lambda: self._open_external())
+        self.btn_recompute = QPushButton("重新识别本张")
+        self.btn_recompute.clicked.connect(lambda: self._recompute_current())
+        ptool.addWidget(self.page_label)
+        ptool.addWidget(b_prev); ptool.addWidget(b_next)
+        ptool.addSpacing(12)
+        ptool.addWidget(b_fitw); ptool.addWidget(b_100)
+        ptool.addStretch(1)
+        self.btn_recompute.hide(); ptool.addWidget(self.btn_recompute)
+        self.btn_open.hide(); ptool.addWidget(self.btn_open)
+        rv.addLayout(ptool)
+
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.preview = QLabel("扫描文件夹后，这里预览发票")
+        self.preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.scroll.setWidget(self.preview)
+        rv.addWidget(self.scroll, 1)
+        splitter.addWidget(right)
+
+        splitter.setStretchFactor(0, 4)
+        splitter.setStretchFactor(1, 6)
+        splitter.setSizes([470, 850])
+        self.setCentralWidget(splitter)
+
+        # 元数据联动（人工修改的字段永不自动覆盖）
+        self.cmb_cat.currentTextChanged.connect(lambda v: self._meta_changed("category", v))
+        self.spin_amount.valueChanged.connect(lambda v: self._meta_changed("amount", v))
+        self.dt_date.dateChanged.connect(lambda d: self._meta_changed("date", d))
+        self.edit_content.editingFinished.connect(
+            lambda: self._meta_changed("content", self.edit_content.text()))
+        self.cmb_form.currentTextChanged.connect(lambda v: self._meta_changed("invoice_form", v))
+        self.chk_print.toggled.connect(lambda v: self._meta_changed("include_print", v))
+        self.edit_origin.editingFinished.connect(
+            lambda: self._meta_changed("origin", self.edit_origin.text()))
+        self.edit_dest.editingFinished.connect(
+            lambda: self._meta_changed("dest", self.edit_dest.text()))
+        self.edit_seller.editingFinished.connect(
+            lambda: self._meta_changed("seller", self.edit_seller.text()))
+        self.edit_note.editingFinished.connect(
+            lambda: self._meta_changed("note", self.edit_note.text()))
+
+        # ---------------- 状态栏 ----------------
+        self.status_text = QLabel("就绪")
+        self.progress = QProgressBar()
+        self.progress.setFixedWidth(260)
+        self.progress.hide()
+        self.total_label = QLabel("")
+        self.statusBar().addWidget(self.status_text, 1)
+        self.statusBar().addPermanentWidget(self.total_label)
+        self.statusBar().addPermanentWidget(self.progress)
+
+    @staticmethod
+    def _add_action(tb, text, slot, tip):
+        a = QAction(text, tb)
+        a.setToolTip(tip)
+
+        def run_checked():
+            # 任何工具栏动作出错都弹框+写日志，绝不“点了没反应”
+            try:
+                slot()
+            except Exception as e:                     # noqa: BLE001
+                from ..core.applog import show_error
+                show_error(tb.window(), f"「{text}」", e)
+
+        a.triggered.connect(run_checked)
+        tb.addAction(a)
+
+    # ================================================================ 拖放导入
+    def dragEnterEvent(self, e):
+        if e.mimeData().hasUrls():
+            e.acceptProposedAction()
+        else:
+            super().dragEnterEvent(e)
+
+    def dropEvent(self, e):
+        paths = [u.toLocalFile() for u in e.mimeData().urls()]
+        files = [p for p in paths if os.path.isfile(p)]
+        dirs = [p for p in paths if os.path.isdir(p)]
+        if not (files or dirs):
+            return
+        if not self.output_dir:
+            QMessageBox.information(self, "先扫描", "请先「扫描文件夹」确定输出位置，再拖入文件")
+            return
+        if dirs:
+            self._remember_scan_dir(dirs[0])
+            self._start_worker(folder=dirs[0], extra_files=files)
+        else:
+            self._start_worker(files=files)
+
+    # ================================================================ 扫描/追加
+    def act_scan(self):
+        hist = self.cfg.get("history_scan_dirs") or [""]
+        d = QFileDialog.getExistingDirectory(self, "选择发票所在文件夹", hist[0])
+        if not d:
+            return
+        self._remember_scan_dir(d)
+        self._start_worker(folder=d)
+
+    def act_add_folder(self):
+        d = QFileDialog.getExistingDirectory(self, "选择要追加的文件夹")
+        if d:
+            if not self.output_dir:
+                QMessageBox.information(self, "提示", "请先「扫描文件夹」确定输出位置")
+                return
+            self._start_worker(folder=d)
+
+    def act_add_files(self):
+        files, _ = QFileDialog.getOpenFileNames(
+            self, "选择要追加的发票文件", "",
+            "发票文件 (*.pdf *.ofd *.jpg *.jpeg *.png *.bmp *.webp *.zip *.7z *.rar);;所有文件 (*.*)")
+        if files:
+            if not self.output_dir:
+                QMessageBox.information(self, "提示", "请先「扫描文件夹」确定输出位置")
+                return
+            self._start_worker(files=files)
+
+    def _remember_scan_dir(self, d):
+        hist = [d] + [x for x in self.cfg.get("history_scan_dirs", []) if x != d]
+        self.cfg.set("history_scan_dirs", hist[:5])
+        self._scan_dir = d
+        self.cfg.save()
+
+    def _start_worker(self, folder: str | None = None, files: list | None = None,
+                      extra_files: list | None = None):
+        if folder is None and not files:
+            return
+        if self.scan_worker and self.scan_worker.isRunning():
+            QMessageBox.information(self, "请稍候", "上一次扫描还在进行中")
+            return
+        if not self.output_dir:
+            base = folder or (files[0] if files else "")
+            out = self.cfg.get("output_dir") or os.path.join(
+                os.path.dirname(os.path.abspath(base)), "报销整理输出")
+            self.output_dir = out
+        self.cfg.set("last_output_dir", self.output_dir)
+        self.cfg.save()
+
+        self.progress.setRange(0, 0)
+        self.progress.show()
+        self.status_text.setText("正在扫描识别……（已有票据的人工修改会保留）")
+        self.scan_worker = ScanWorker(
+            self.output_dir, self.cfg, folder=folder,
+            files=(files or []) + (extra_files or []),
+            existing=self.items, parent=self)
+        self.scan_worker.progress.connect(self._scan_progress)
+        self.scan_worker.log.connect(lambda m: self.status_text.setText(m))
+        self.scan_worker.done.connect(self._scan_done)
+        self.scan_worker.failed.connect(self._scan_failed)
+        self.scan_worker.start()
+
+    def _scan_progress(self, i, n, msg):
+        self.progress.setRange(0, max(n, 1))
+        self.progress.setValue(i)
+
+    def _scan_done(self, items, errors, stats):
+        self.progress.hide()
+        self.items = items
+        trip_grouper.group_trips(self.items, self.cfg.get("trip_gap_days", 3),
+                                 pinned_uids=self.pins)
+        skipped_rename = False
+        if self.cfg.get("scan_auto_rename", True):
+            self.act_rename_silent()
+        else:
+            skipped_rename = True
+        self.rebuild_tree()
+        self._refresh_totals()
+        parts = [f"新增 {stats.get('new', 0)} 张"]
+        if stats.get("updated"):
+            parts.append(f"更新 {stats['updated']} 张（内容有变化）")
+        if stats.get("kept"):
+            parts.append(f"保留 {stats['kept']} 张（未变化，含人工修改）")
+        msg = "扫描完成：" + "，".join(parts)
+        if errors:
+            msg += f"；{len(errors)} 个问题文件"
+        if skipped_rename:
+            msg += "；已跳过自动命名——整理好后点「✏️ 一键命名」归档"
+        self.status_text.setText(msg)
+        self._save_session()
+        if stats.get("new", 0) + stats.get("updated", 0) == 0 and not errors:
+            QMessageBox.information(self, "没有变化", "所选内容已在清单中且无变化。")
+
+    def _scan_failed(self, err):
+        self.progress.hide()
+        QMessageBox.critical(self, "扫描失败", f"扫描过程出错：{err}")
+
+    def act_add_manual(self):
+        """手工登记一张没有电子文件的票据（纸质票），进台账、不参与打印"""
+        if not self.output_dir:
+            QMessageBox.information(self, "提示", "请先「扫描文件夹」确定输出位置")
+            return
+        dlg = QDialog(self)
+        dlg.setWindowTitle("手工登记票据")
+        form = QFormLayout(dlg)
+        cat = QComboBox(); cat.addItems(ALL_CATEGORIES); cat.setCurrentText("出租车")
+        amount = QDoubleSpinBox(); amount.setRange(0, 10_000_000); amount.setDecimals(2)
+        dt = QDateEdit(calendarPopup=True); dt.setDate(QDate.currentDate())
+        dt.setDisplayFormat("yyyy-MM-dd")
+        content = QLineEdit(); content.setPlaceholderText("如 出租车票（可留空）")
+        form_ = QComboBox(); form_.addItems(["纸质发票", "电子发票"])
+        note = QLineEdit(); note.setPlaceholderText("备注（可选）")
+        origin = QLineEdit(); origin.setPlaceholderText("出发地（可选）")
+        dest = QLineEdit(); dest.setPlaceholderText("到达地（可选）")
+        form.addRow("类型", cat); form.addRow("金额 ¥", amount); form.addRow("日期", dt)
+        form.addRow("内容", content); form.addRow("形式", form_)
+        form.addRow("出发地", origin); form.addRow("到达地", dest); form.addRow("备注", note)
+        bb = QHBoxLayout()
+        ok = QPushButton("登记"); ok.setProperty("class", "primary")
+        cancel = QPushButton("取消")
+        bb.addStretch(1); bb.addWidget(ok); bb.addWidget(cancel)
+        form.addRow(bb)
+        cancel.clicked.connect(dlg.reject)
+        ok.clicked.connect(dlg.accept)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        it = InvoiceItem(uid=uid_for("manual:" + uuid.uuid4().hex), source_path="",
+                         kind="manual")
+        it.category = cat.currentText()
+        it.amount = None if amount.value() == 0 else amount.value()
+        it.date = dt.date().toPython()
+        it.content = content.text().strip() or "发票"
+        it.invoice_form = form_.currentText()
+        it.note = note.text().strip()
+        it.origin = origin.text().strip()
+        it.dest = dest.text().strip()
+        it.include_print = False
+        it.edited = True
+        it.manual_fields = {"amount", "date", "category", "content",
+                            "invoice_form", "note", "origin", "dest"}
+        self.items.append(it)
+        trip_grouper.group_trips(self.items, self.cfg.get("trip_gap_days", 3),
+                                 pinned_uids=self.pins)
+        self.rebuild_tree()
+        self._refresh_totals()
+        self._save_session()
+        self.status_text.setText(f"已手工登记：{it.display_name}")
+
+    # ================================================================ 会话
+    def _session_path(self) -> str:
+        return os.path.join(self.output_dir, "_temp", "session.json") if self.output_dir else ""
+
+    def _save_session(self):
+        p = self._session_path()
+        if not p:
+            return
+        try:
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            data = {"items": [it.to_dict() for it in self.items],
+                    "pins": sorted(self.pins),
+                    "trip_labels": {str(k): v for k, v in self.trip_labels.items()},
+                    "last_scan_dir": self._scan_dir,
+                    "output_dir": self.output_dir}
+            with open(p, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False, indent=1)
+            self.cfg.set("last_output_dir", self.output_dir)
+            self.cfg.save()
+        except OSError:
+            pass
+
+    def _load_session(self):
+        out = self.cfg.get("last_output_dir", "")
+        p = os.path.join(out, "_temp", "session.json") if out else ""
+        if not (out and os.path.isfile(p)):
+            return
+        try:
+            with open(p, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            self.items = [InvoiceItem.from_dict(d) for d in data.get("items", [])]
+            self.pins = set(data.get("pins", []))
+            self.trip_labels = {int(k): v for k, v in data.get("trip_labels", {}).items()}
+            self.output_dir = data.get("output_dir", out)
+            self._scan_dir = data.get("last_scan_dir", "")
+            self.rebuild_tree()
+            self._refresh_totals()
+            self.status_text.setText(
+                f"已恢复上次会话：{len(self.items)} 张票据（来自 {self._scan_dir or self.output_dir}）")
+            # 自动选中第一张，预览区不空着
+            for ti in range(self.tree.topLevelItemCount()):
+                top = self.tree.topLevelItem(ti)
+                if top.childCount():
+                    self.tree.setCurrentItem(top.child(0))
+                    break
+        except Exception:
+            pass
+
+    def act_clear(self):
+        if not self.items:
+            return
+        if QMessageBox.question(
+                self, "清空列表",
+                "清空当前清单？（已生成的输出文件不会被删除）"
+        ) != QMessageBox.StandardButton.Yes:
+            return
+        self.items = []
+        self.pins = set()
+        self.current = None
+        self.rebuild_tree()
+        self._refresh_totals()
+        self._save_session()
+        self.preview.setText("已清空")
+
+    # ================================================================ 列表
+    def rebuild_tree(self):
+        from . import icons
+        self.tree.clear()
+        for ti, (label, members) in enumerate(
+                trip_grouper.build_trip_tree(self.items, labels=self.trip_labels)):
+            top = QTreeWidgetItem([label, "", "", "", ""])
+            f = top.font(0)
+            f.setBold(True)
+            top.setFont(0, f)
+            top.setIcon(0, icons.icon_group())
+            top.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsDropEnabled)
+            top.setData(0, Qt.ItemDataRole.UserRole + 1, members[0].trip if members else -1)
+            self.tree.addTopLevelItem(top)
+            for it in members:
+                name = it.display_name
+                if name.lower().endswith(".pdf"):
+                    name = name[:-4]           # 去掉 .pdf，把宽度留给关键内容
+                child = QTreeWidgetItem([
+                    name, "",
+                    f"{it.amount:g}" if it.amount is not None else "?",
+                    it.date.strftime("%m-%d") if it.date else "—",
+                    ""])
+                child.setToolTip(0, f"{it.display_name}\n{it.category} | {it.date} | ¥{it.amount}"
+                                  + (f"\n{it.seller}" if it.seller else ""))
+                child.setToolTip(1, it.category)          # 类型列仅图标，悬浮显示类型名
+                child.setToolTip(3, it.date.strftime("%Y-%m-%d") if it.date else "")
+                child.setIcon(1, icons.icon_manual() if it.kind == "manual"
+                              else icons.icon_for_category(it.category))
+                child.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable
+                               | Qt.ItemFlag.ItemIsUserCheckable
+                               | Qt.ItemFlag.ItemIsDragEnabled)
+                child.setCheckState(4, Qt.CheckState.Checked if it.include_print else Qt.CheckState.Unchecked)
+                if it.kind == "manual":
+                    child.setToolTip(0, "手工登记票据（无文件）")
+                    for c in range(5):
+                        child.setForeground(c, Qt.GlobalColor.darkCyan)
+                elif it.convert_error and not it.pdf_path:
+                    child.setToolTip(0, it.convert_error)
+                    for c in range(5):
+                        child.setForeground(c, Qt.GlobalColor.darkYellow)
+                child.setData(0, Qt.ItemDataRole.UserRole, it.uid)
+                top.addChild(child)
+            top.setText(2, f"{sum(m.amount or 0 for m in members):g}")
+            top.setText(3, f"{len(members)}张")
+            top.setExpanded(True)
+        self.summary.setText(f"{len(self.items)} 张")
+        self._apply_filter()
+
+    # ------------------------------------------------ 列表筛选与展开
+    def _expand_all(self, expand: bool):
+        for ti in range(self.tree.topLevelItemCount()):
+            self.tree.topLevelItem(ti).setExpanded(expand)
+
+    def _apply_filter(self):
+        """搜索 + 类型筛选：名称/类型/金额/日期/销售方/行程 命中即显示；空分组隐藏"""
+        q = self.edit_search.text().strip().lower() if hasattr(self, "edit_search") else ""
+        cat = ""
+        if hasattr(self, "combo_filter"):
+            cat = self.combo_filter.currentData() or ""
+        for ti in range(self.tree.topLevelItemCount()):
+            top = self.tree.topLevelItem(ti)
+            visible = 0
+            for ci in range(top.childCount()):
+                ch = top.child(ci)
+                it = next((x for x in self.items
+                           if x.uid == ch.data(0, Qt.ItemDataRole.UserRole)), None)
+                if it is None:
+                    continue
+                blob = " ".join([it.display_name, it.category, it.content, it.seller,
+                                 it.origin, it.dest,
+                                 f"{it.amount:g}" if it.amount is not None else "",
+                                 it.date.strftime("%Y-%m-%d") if it.date else ""]).lower()
+                ok = (not cat or it.category == cat) and (not q or q in blob)
+                ch.setHidden(not ok)
+                visible += 1 if ok else 0
+            top.setHidden(visible == 0)
+            top.setText(3, f"{visible}张" if visible != top.childCount()
+                        else f"{top.childCount()}张")
+
+    def sync_tree_to_items(self):
+        """拖拽后：把树的结构（所在段/段内顺序）写回 items 并持久化"""
+        for ti in range(self.tree.topLevelItemCount()):
+            top = self.tree.topLevelItem(ti)
+            if top.childCount() == 0:
+                continue
+            first = next((x for x in self.items
+                          if x.uid == top.child(0).data(0, Qt.ItemDataRole.UserRole)), None)
+            trip_no = first.trip if first else 0
+            if top.text(0).startswith("未分组"):
+                trip_no = 999
+            for ci in range(top.childCount()):
+                uid = top.child(ci).data(0, Qt.ItemDataRole.UserRole)
+                it = next((x for x in self.items if x.uid == uid), None)
+                if it is None:
+                    continue
+                if it.trip != trip_no:
+                    it.trip = trip_no
+                    it.trip_manual = True   # 用户手动换段，重扫/重分段时保值
+                it.order = ci
+        self.rebuild_tree()
+        self._save_session()
+        self.status_text.setText("已按拖拽调整顺序/分组（打印与台账将按此顺序）")
+
+    def _item_from_tree(self, tree_item: QTreeWidgetItem) -> InvoiceItem | None:
+        uid = tree_item.data(0, Qt.ItemDataRole.UserRole)
+        return next((it for it in self.items if it.uid == uid), None)
+
+    def on_select(self):
+        sel = self.tree.selectedItems()
+        if not sel:
+            return
+        it = self._item_from_tree(sel[0])
+        if it is None or it is self.current:
+            return
+        self.current = it
+        self.current_page = 0
+        self._load_meta(it)
+        self._render_preview()
+
+    def _load_meta(self, it: InvoiceItem):
+        self._loading_meta = True
+        self.cmb_cat.setCurrentText(it.category)
+        self.spin_amount.setValue(it.amount if it.amount is not None else 0)
+        self.dt_date.setDate(QDate(it.date.year, it.date.month, it.date.day) if it.date else QDate())
+        self.edit_content.setText(it.content)
+        self.cmb_form.setCurrentText(it.invoice_form)
+        self.chk_print.setChecked(it.include_print)
+        self.edit_origin.setText(it.origin)
+        self.edit_dest.setText(it.dest)
+        self.edit_seller.setText(it.seller)
+        self.edit_note.setText(it.note)
+        self.btn_recompute.setVisible(it.kind != "manual")
+        self.btn_open.setVisible(bool(it.has_file))
+        self._loading_meta = False
+
+    def _meta_changed(self, field, value):
+        if self._loading_meta or not self.current:
+            return
+        it = self.current
+        it.edited = True
+        if field != "include_print":
+            it.manual_fields.add(field)   # 人工改过的字段，重扫/重识别不覆盖
+        if field == "category":
+            it.category = value
+        elif field == "amount":
+            it.amount = None if value == 0 and it.amount is None else value
+        elif field == "date":
+            it.date = value.toPython() if value.isValid() else None
+        elif field == "content":
+            it.content = value.strip() or "发票"
+        elif field == "invoice_form":
+            it.invoice_form = value
+        elif field == "include_print":
+            it.include_print = value
+        elif field == "origin":
+            it.origin = value.strip()
+        elif field == "dest":
+            it.dest = value.strip()
+        elif field == "seller":
+            it.seller = value.strip()
+        elif field == "note":
+            it.note = value.strip()
+        sel = self.tree.selectedItems()
+        if sel:
+            sel[0].setToolTip(1, it.category)      # 类型列仅图标，悬浮展示
+            sel[0].setText(2, f"{it.amount:g}" if it.amount is not None else "?")
+            sel[0].setText(3, it.date.strftime("%m-%d") if it.date else "—")
+            sel[0].setCheckState(4, Qt.CheckState.Checked if it.include_print else Qt.CheckState.Unchecked)
+        self._refresh_totals()
+
+    # ================================================================ 预览
+    def _render_preview(self):
+        it = self.current
+        if not it:
+            return
+        if it.kind == "manual":
+            self.preview.setText(f"手工登记票据（无文件）\n{it.category} | "
+                                 f"{it.date} | ¥{it.amount if it.amount is not None else '?'}\n{it.note}")
+            self.page_label.setText("— / —")
+            return
+        if not it.pdf_path or not os.path.isfile(it.pdf_path):
+            self.preview.setText("该文件转换失败，无法预览\n（可在列表中右键查看原因）")
+            self.btn_open.hide()
+            return
+        self.btn_open.show()
+        try:
+            doc = fitz.open(it.pdf_path)
+        except Exception as e:
+            self.preview.setText(f"预览失败：{e}")
+            return
+        self.current_page = min(self.current_page, len(doc) - 1)
+        page = doc[self.current_page]
+        self.page_label.setText(f"{self.current_page + 1} / {len(doc)}")
+        # 按屏幕物理像素精确渲染（高DPI屏不再被Qt二次放大导致发虚）
+        dpr = self.devicePixelRatioF()
+        if self.zoom_mode == "fitw":
+            # 预留竖向滚动条与边距，避免设图后滚动条出现导致宽度抖动
+            target_w = max(200, self.scroll.viewport().width() - 38)
+            zoom = (target_w * dpr) / max(page.rect.width, 1)
+        else:
+            zoom = (96 * dpr) / 72                                     # 100% 视觉尺寸
+        zoom = min(max(zoom, 0.05), 8)
+        pix = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), alpha=False)
+        img = QImage(pix.samples, pix.width, pix.height, pix.stride,
+                     QImage.Format.Format_RGB888)
+        pm = QPixmap.fromImage(img)
+        pm.setDevicePixelRatio(dpr)
+        self.preview.setPixmap(pm)
+        doc.close()
+
+    def _nav_page(self, delta):
+        if self.current and self.current.pages > 1:
+            self.current_page = max(0, min(self.current.pages - 1, self.current_page + delta))
+            self._render_preview()
+
+    def _set_zoom(self, mode):
+        self.zoom_mode = mode
+        self._render_preview()
+
+    def _open_external(self):
+        path = None
+        if self.current:
+            for p in (self.current.final_path, self.current.pdf_path, self.current.source_path):
+                if p and os.path.isfile(p):
+                    path = p
+                    break
+        if path:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        if self.zoom_mode == "fitw" and self.current:
+            self._render_preview()
+
+    # ================================================================ 右键菜单
+    def _tree_menu(self, pos):
+        item = self.tree.itemAt(pos)
+        if not item:
+            return
+        it = self._item_from_tree(item)
+        menu = QMenu(self)
+        if it is None:
+            # ---- 分组（差旅段）右键 ----
+            ti = self.tree.indexOfTopLevelItem(item)
+            if ti < 0:
+                return
+            from . import icons
+            menu.addAction(icons.icon_group(), "重命名分组…",
+                           lambda: self._rename_group(ti))
+            if ti > 0:
+                menu.addAction("合并到上一分组", lambda: self._merge_group_up(ti))
+            menu.addAction("只打印此分组…", lambda: self._print_group(ti))
+            menu.addSeparator()
+            menu.addAction("收起/展开此分组",
+                           lambda: item.setExpanded(not item.isExpanded()))
+        else:
+            if it.has_file:
+                menu.addAction("用系统阅读器打开", self._open_external)
+                menu.addAction("打开所在文件夹", lambda: self._open_folder(it))
+                menu.addAction("复制文件名", lambda: self._copy_name(it))
+            if it.kind != "manual":
+                menu.addAction("重新识别本张", lambda: self._recompute_item(it))
+                if it.manual_fields:
+                    menu.addAction("清除人工修改并重新识别",
+                                   lambda: self._reset_and_recompute(it))
+            menu.addSeparator()
+            menu.addAction("从这里强制开新差旅段", lambda: self._pin_trip(it))
+            if it.trip_manual:
+                menu.addAction("取消手动分组（回到自动）", lambda: self._unpin_manual(it))
+            if it.order is not None or it.trip_manual:
+                menu.addAction("清除本张手动调整", lambda: self._clear_manual(it))
+            menu.addSeparator()
+            menu.addAction("从列表移除（不删除源文件/输出）", lambda: self._remove_item(it))
+        menu.exec(self.tree.viewport().mapToGlobal(pos))
+
+    # ---- 分组操作 ----
+    def _group_members(self, ti: int) -> list[InvoiceItem]:
+        top = self.tree.topLevelItem(ti)
+        if top is None:
+            return []
+        uids = [top.child(ci).data(0, Qt.ItemDataRole.UserRole)
+                for ci in range(top.childCount())]
+        byuid = {x.uid: x for x in self.items}
+        return [byuid[u] for u in uids if u in byuid]
+
+    def _rename_group(self, ti: int):
+        from PySide6.QtWidgets import QInputDialog
+        top = self.tree.topLevelItem(ti)
+        trip_no = top.data(0, Qt.ItemDataRole.UserRole + 1)
+        text, ok = QInputDialog.getText(self, "重命名分组",
+                                        "分组名称（同步输出文件夹名）：",
+                                        text=top.text(0))
+        if not ok:
+            return
+        text = text.strip()
+        if not text:
+            self.trip_labels.pop(trip_no, None)
+        else:
+            self.trip_labels[trip_no] = text
+        self.act_rename_silent()
+        self.rebuild_tree()
+        self._save_session()
+
+    def _merge_group_up(self, ti: int):
+        members = self._group_members(ti)
+        if not members:
+            return
+        target = members[0].trip - 1
+        if target < 0:
+            return
+        for m in members:
+            m.trip = target
+            m.trip_manual = True          # 手动指定，重分段保值
+        self.act_rename_silent()
+        self.rebuild_tree()
+        self._refresh_totals()
+        self._save_session()
+        self.status_text.setText("已合并到上一分组（重新分段时会保留此手动调整）")
+
+    def _print_group(self, ti: int):
+        seq = [m for m in self._group_members(ti) if m.include_print and m.has_file]
+        if not seq:
+            QMessageBox.information(self, "提示", "此分组没有可打印的票据")
+            return
+        printer = self._choose_printer(manual=False)
+        if not printer:
+            return
+        self._print_seq(seq, printer)
+
+    # ---- 票据小工具 ----
+    def _copy_name(self, it: InvoiceItem):
+        from PySide6.QtWidgets import QApplication as _QApp
+        _QApp.clipboard().setText(it.display_name)
+        self.status_text.setText("已复制文件名")
+
+    def _reset_and_recompute(self, it: InvoiceItem):
+        it.manual_fields.clear()
+        it.edited = False
+        self._recompute_item(it)
+
+    def _open_folder(self, it: InvoiceItem):
+        for p in (it.final_path, it.pdf_path, it.source_path):
+            if p and os.path.isfile(p):
+                subprocess.Popen(["explorer", "/select,", os.path.normpath(p)])
+                return
+
+    def _recompute_item(self, it: InvoiceItem):
+        """重新识别：转换+自动字段刷新；人工改过的字段保持不变"""
+        if not it.source_path or not os.path.isfile(it.source_path):
+            QMessageBox.warning(self, "提示", "源文件已不存在，无法重新识别")
+            return
+        if not it.pdf_path:
+            it.pdf_path = os.path.join(self.output_dir, "_temp", "pdf", f"{it.uid}.pdf")
+        self.progress.setRange(0, 0)
+        self.progress.show()
+        self.status_text.setText(f"重新识别：{it.source_name}")
+        QApplication.processEvents()
+        try:
+            pipeline.recognize_item(it, self.cfg)
+        except Exception as e:
+            QMessageBox.warning(self, "失败", f"识别失败：{e}")
+        self.progress.hide()
+        trip_grouper.group_trips(self.items, self.cfg.get("trip_gap_days", 3),
+                                 pinned_uids=self.pins)
+        self.act_rename_silent()
+        self.rebuild_tree()
+        self._refresh_totals()
+        self._save_session()
+        self.status_text.setText(f"已重新识别：{it.source_name}（人工修改过的字段未覆盖）")
+
+    def _recompute_current(self):
+        if self.current:
+            self._recompute_item(self.current)
+
+    def _pin_trip(self, it: InvoiceItem):
+        self.pins.add(it.uid)
+        self.act_regroup()
+
+    def _unpin_manual(self, it: InvoiceItem):
+        it.trip_manual = False
+        it.trip = -1
+        self.pins.discard(it.uid)
+        self.act_regroup()
+
+    def _clear_manual(self, it: InvoiceItem):
+        it.order = None
+        it.trip_manual = False
+        self.act_regroup()
+
+    def _remove_item(self, it: InvoiceItem):
+        self.items = [x for x in self.items if x.uid != it.uid]
+        self.pins.discard(it.uid)
+        if self.current and self.current.uid == it.uid:
+            self.current = None
+            self.preview.setText("已移除")
+            self.btn_open.hide()
+        self.rebuild_tree()
+        self._refresh_totals()
+        self._save_session()
+
+    # ================================================================ 命名/台账/分段
+    def act_rename_silent(self) -> dict:
+        return renamer.apply_renames(self.items, self.output_dir,
+                                     self.cfg.get("name_template"),
+                                     trip_labels=self.trip_labels)
+
+    def act_rename(self):
+        if not self.items:
+            QMessageBox.information(self, "提示", "请先扫描文件夹")
+            return
+        stats = self.act_rename_silent()
+        self.rebuild_tree()
+        self._refresh_totals()
+        self._save_session()
+        msg = [f"命名归档 {stats['ok']} 张"]
+        if stats.get("adopted"):
+            msg.append(f"认领你手动改名/移动的文件 {stats['adopted']} 张（未产生重复）")
+        if stats.get("cleaned"):
+            msg.append(f"清理失效旧文件 {stats['cleaned']} 个")
+        if stats.get("fail"):
+            msg.append(f"失败 {stats['fail']} 张")
+        QMessageBox.information(self, "一键命名完成", "，".join(msg) +
+                                f"。输出目录：{self.output_dir}")
+
+    def act_regroup(self, pinned=None):
+        if not self.items:
+            return
+        if pinned:
+            self.pins |= set(pinned)
+        trip_grouper.group_trips(self.items, self.cfg.get("trip_gap_days", 3),
+                                 pinned_uids=self.pins)
+        self.act_rename_silent()
+        self.rebuild_tree()
+        self._save_session()
+
+    def _refresh_totals(self):
+        rows = ledger.dedupe_pairs(self.items)
+        total = sum(it.amount or 0 for it in rows)
+        self.total_label.setText(f"入账 {len(rows)} 条 · ¥{total:,.2f}")
+
+    def act_ledger(self):
+        if not self.items:
+            QMessageBox.information(self, "提示", "请先扫描文件夹")
+            return
+        self.act_rename_silent()
+        try:
+            path = ledger.generate_ledger(self.items, self.output_dir,
+                                          self.cfg.get("subject_map"))
+        except Exception as e:
+            QMessageBox.critical(self, "失败", f"台账生成失败：{e}")
+            return
+        rows = ledger.dedupe_pairs(self.items)
+        total = sum(it.amount or 0 for it in rows)
+        box = QMessageBox(self)
+        box.setWindowTitle("台账已生成")
+        box.setText(f"已生成：{os.path.basename(path)}\n入账 {len(rows)} 条，合计 ¥{total:,.2f}\n"
+                    "（顺序=列表当前顺序；手工登记票据已计入）")
+        btn = box.addButton("打开文件", QMessageBox.ButtonRole.AcceptRole)
+        box.addButton("关闭", QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        if box.clickedButton() is btn:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+
+    def act_open_out(self):
+        if self.output_dir and os.path.isdir(self.output_dir):
+            QDesktopServices.openUrl(QUrl.fromLocalFile(self.output_dir))
+        else:
+            QMessageBox.information(self, "提示", "还没有输出目录（先扫描一次）")
+
+    # ================================================================ 打印
+    def act_printers(self):
+        PrinterDialog(self.cfg, self).exec()
+
+    def _run_spooler_enable(self):
+        """一键启用打印服务：进度提示 → 完成后自动重试打印"""
+        if self._spooler_worker and self._spooler_worker.isRunning():
+            return
+        from ..core.pipeline import SpoolerWorker
+        self._spooler_worker = SpoolerWorker(self)
+        self.progress.setRange(0, 0)
+        self.progress.show()
+
+        def on_msg(m):
+            self.status_text.setText(m)
+
+        def on_done(ok, m):
+            self.progress.hide()
+            if ok:
+                QMessageBox.information(self, "启用成功", m + "\n\n继续执行打印。")
+                self.act_print()
+            else:
+                box = QMessageBox(self)
+                box.setWindowTitle("未能启用")
+                box.setText(m)
+                b_guide = box.addButton("查看图文指引", QMessageBox.ButtonRole.AcceptRole)
+                box.addButton("关闭", QMessageBox.ButtonRole.RejectRole)
+                box.exec()
+                if box.clickedButton() is b_guide:
+                    self.act_printers()
+
+        self._spooler_worker.msg.connect(on_msg)
+        self._spooler_worker.done.connect(on_done)
+        self._spooler_worker.start()
+
+    def act_print(self, manual=False):
+        if not self.items:
+            QMessageBox.information(self, "提示", "请先扫描文件夹")
+            return
+        printable = [it for it in self.items if it.include_print and it.has_file]
+        if not printable:
+            QMessageBox.information(self, "提示", "没有可打印的票据（可勾选「参与打印」）")
+            return
+        printer = self._choose_printer(manual=manual)
+        if not printer:
+            return
+        # 按树当前顺序（含手动拖拽排序与筛选无关）
+        ordered = [m for _label, members in
+                   trip_grouper.build_trip_tree(self.items, labels=self.trip_labels)
+                   for m in members]
+        by_uid = {it.uid: it for it in printable}
+        seq = [by_uid[m.uid] for m in ordered if m.uid in by_uid]
+        self._print_seq(seq, printer)
+
+    def _choose_printer(self, manual=False) -> str | None:
+        """选打印机：自动（唯一真实/上次选择）不弹框；否则弹选择框。返回 None=取消"""
+        from ..core import printers as pp
+        try:
+            plist = pp.list_printers()
+        except Exception as e:
+            box = QMessageBox(self)
+            box.setWindowTitle("无法枚举打印机")
+            box.setText(f"{e}\n\n多半是打印服务未运行——点下面的按钮一键启用"
+                        "（屏幕会弹系统授权框，点【是】即可）。")
+            b_enable = box.addButton("一键启用打印服务", QMessageBox.ButtonRole.AcceptRole)
+            b_center = box.addButton("打开打印机中心", QMessageBox.ButtonRole.ActionRole)
+            box.addButton("关闭", QMessageBox.ButtonRole.RejectRole)
+            box.exec()
+            clicked = box.clickedButton()
+            if clicked is b_enable:
+                self._run_spooler_enable()
+            elif clicked is b_center:
+                self.act_printers()
+            return None
+
+        # ---- 自动选打印机：唯一真实打印机 / 上次选择 → 直接用，不弹选择框 ----
+        printer = None
+        auto_reason = ""
+        if not manual:
+            printer = pp.pick_printer(plist, self.cfg.get("printer_name", ""))
+            if printer:
+                n_real = len(pp.real_printers(plist))
+                auto_reason = "唯一可用打印机" if (
+                    n_real == 1 and pp.real_printers(plist)[0]["name"] == printer
+                ) else "上次使用的打印机"
+
+        if printer is None:
+            dlg = QDialog(self)
+            dlg.setWindowTitle("选择打印机")
+            v = QVBoxLayout(dlg)
+            info = QLabel("A4 纸、实际大小、自动横竖版；列表顺序即打印顺序。")
+            info.setWordWrap(True)
+            v.addWidget(info)
+            combo = QComboBox()
+            # 真实打印机排前面，虚拟打印机（PDF/XPS/传真）排后面
+            ordered = pp.real_printers(plist) + [p for p in plist
+                                                 if pp.is_virtual_printer(p)]
+            combo.addItems([p["name"] for p in ordered])
+            default_name = self.cfg.get("printer_name", "")
+            names = [combo.itemText(i) for i in range(combo.count())]
+            if default_name in names:
+                combo.setCurrentText(default_name)
+            elif any(p["default"] for p in ordered):
+                combo.setCurrentText(next(p["name"] for p in ordered if p["default"]))
+            v.addWidget(combo)
+            bb = QHBoxLayout()
+            b_ok = QPushButton("开始打印"); b_ok.setProperty("class", "primary")
+            b_cancel = QPushButton("取消")
+            bb.addStretch(1); bb.addWidget(b_ok); bb.addWidget(b_cancel)
+            v.addLayout(bb)
+            b_cancel.clicked.connect(dlg.reject)
+            b_ok.clicked.connect(dlg.accept)
+            if dlg.exec() != QDialog.DialogCode.Accepted:
+                return None
+            printer = combo.currentText()
+        else:
+            self.status_text.setText(
+                f"打印机：{printer}（{auto_reason}，自动直连）。更换：点「▶一键打印」右侧箭头 → 选择打印机打印…")
+        self.cfg.set("printer_name", printer)
+        self.cfg.save()
+        return printer
+
+    def _print_seq(self, seq: list[InvoiceItem], printer: str):
+        """把 seq（已排序的票据）发送到打印机"""
+        files = [(it.pdf_path, it.display_name) for it in seq]
+        self._print_files(files, printer)
+
+    # ---- 直接打印（独立工作流：不建清单、不改文件，拿来就打） ----
+    @staticmethod
+    def _natural_key(name: str):
+        import re as _re
+        return [int(t) if t.isdigit() else t.lower()
+                for t in _re.split(r"(\d+)", name)]
+
+    def act_print_files_direct(self):
+        files, _ = QFileDialog.getOpenFileNames(
+            self, "选择要打印的 PDF（按选择顺序打印）", "",
+            "PDF 文件 (*.pdf)")
+        if not files:
+            return
+        printer = self._choose_printer(manual=False)
+        if not printer:
+            return
+        self._print_files([(f, os.path.basename(f)) for f in files], printer)
+
+    def act_print_folder_direct(self):
+        d = QFileDialog.getExistingDirectory(self, "选择要打印的文件夹（含子文件夹，按文件名顺序）")
+        if not d:
+            return
+        pdfs = []
+        for root, dirs, files in os.walk(d):
+            dirs.sort(key=self._natural_key)
+            for fn in sorted(files, key=self._natural_key):
+                if fn.lower().endswith(".pdf"):
+                    pdfs.append(os.path.join(root, fn))
+        if not pdfs:
+            QMessageBox.information(self, "提示", "该文件夹里没有 PDF 文件")
+            return
+        printer = self._choose_printer(manual=False)
+        if not printer:
+            return
+        self._print_files([(f, os.path.basename(f)) for f in pdfs], printer)
+
+    def _print_files(self, files: list[tuple[str, str]], printer: str):
+        """把 [(pdf路径, 显示名)] 发送到打印机（清单打印与直接打印共用）"""
+        pd = QDialog(self)
+        pd.setWindowTitle(f"正在打印到 {printer}")
+        pv = QVBoxLayout(pd)
+        bar = QProgressBar(); bar.setRange(0, len(files))
+        label = QLabel(""); label.setWordWrap(True)
+        btn_stop = QPushButton("取消剩余")
+        pv.addWidget(bar); pv.addWidget(label); pv.addWidget(btn_stop)
+        pd.show()
+
+        self.print_worker = PrintWorker(files, printer,
+                                        self.cfg.get("print_dpi_cap", 600), self)
+        names = [n for _p, n in files]
+
+        def on_prog(i, n, msg):
+            bar.setValue(i)
+            label.setText(msg)
+
+        def on_done(results, notes):
+            pd.close()
+            errs = [(d, e) for d, e in results if e and e != "已取消"]
+            done = [d for d, e in results if not e]
+            msg = f"已发送 {len(done)} 张到打印机。"
+            for it in getattr(self, "items", []):
+                if it.display_name in names and it.display_name in done:
+                    it.printed = True
+            if errs:
+                msg += "\n\n失败：\n" + "\n".join(f"· {d}：{e}" for d, e in errs[:8])
+            if notes:
+                msg += "\n\n提示：" + "\n".join(sorted(set(notes))[:8])
+            self._save_session()
+            QMessageBox.information(self, "打印完成", msg)
+
+        btn_stop.clicked.connect(self.print_worker.cancel)
+        self.print_worker.progress.connect(on_prog)
+        self.print_worker.done.connect(on_done)
+        self.print_worker.start()
+
+    def act_settings(self):
+        SettingsDialog(self.cfg, self).exec()
+
+    def act_about(self):
+        from .about_dialog import AboutDialog
+        AboutDialog(self).exec()
+
+    def closeEvent(self, e):
+        if self.scan_worker and self.scan_worker.isRunning():
+            self.scan_worker.wait(2000)
+        if self.print_worker and self.print_worker.isRunning():
+            self.print_worker.cancel()
+            self.print_worker.wait(2000)
+        self._save_session()
+        self.cfg.save()
+        super().closeEvent(e)
+
+
+def main() -> int:
+    app = QApplication(sys.argv)
+    app.setApplicationName(APP_NAME)
+    from ..core.applog import install_excepthook
+    install_excepthook()          # 任何未捕获异常：弹框 + 写 errors.log
+    from .theme import apply_theme
+    apply_theme(app)
+    w = MainWindow()
+    w.show()
+    return app.exec()

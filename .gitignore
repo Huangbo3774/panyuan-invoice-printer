@@ -1,0 +1,24 @@
+# 构建产物
+build/
+dist/
+*.spec
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+
+# 运行时产物（本机配置/日志/输出，不入库）
+config.json
+errors.log
+报销整理输出/
+dist_old_*/
+
+# 真实发票样例（含个人信息，绝不入库！测试样例用 tests/fixtures 生成）
+testdata/
+testdata_rar/
+
+# 临时
+*.png.tmp
+_tmp/
