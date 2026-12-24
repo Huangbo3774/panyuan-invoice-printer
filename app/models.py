@@ -33,7 +33,8 @@ class InvoiceItem:
 
     amount: float | None = None
     date: date | None = None
-    date_text: str = ""
+    date_text: str = ""              # 原始日期串（住宿区间等）
+    time_str: str = ""               # 发车/起飞/上车时间 HH:MM（同日排序用）
     category: str = "其他"
     content: str = "发票"
     seller: str = ""
@@ -94,7 +95,8 @@ class InvoiceItem:
             "convert_error": self.convert_error, "src_size": self.src_size,
             "src_mtime": self.src_mtime, "amount": self.amount,
             "date": self.date.isoformat() if self.date else None,
-            "date_text": self.date_text, "category": self.category,
+            "date_text": self.date_text, "time_str": self.time_str,
+            "category": self.category,
             "content": self.content, "seller": self.seller,
             "origin": self.origin, "dest": self.dest,
             "invoice_form": self.invoice_form, "note": self.note,
@@ -114,6 +116,7 @@ class InvoiceItem:
                   "category", "content", "seller", "origin", "dest",
                   "invoice_form", "note", "final_path"):
             setattr(it, k, d.get(k, "") or "")
+        it.time_str = d.get("time_str", "") or ""
         it.amount = d.get("amount")
         if d.get("date"):
             try:

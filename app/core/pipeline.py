@@ -47,12 +47,14 @@ def recognize_item(item: InvoiceItem, cfg: Config, log=None) -> None:
     category, include = classifier.classify(text, fname)
     amount = recognizer.parse_amount(text, fname, category, "")
     rdate, date_text = recognizer.parse_date(text, fname, category)
+    time_str = recognizer.parse_time(text, category)
     seller = recognizer.parse_seller(text, category)
     origin, dest = recognizer.parse_route(text, category)
     content = recognizer.parse_content(text, fname, category, seller)
 
     auto = {"category": category, "amount": amount, "date": rdate,
-            "date_text": date_text, "seller": seller, "origin": origin,
+            "date_text": date_text, "time_str": time_str,
+            "seller": seller, "origin": origin,
             "dest": dest, "content": content,
             "invoice_form": classifier.guess_form(item.kind)}
     for k, v in auto.items():

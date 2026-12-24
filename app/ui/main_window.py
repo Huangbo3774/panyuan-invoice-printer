@@ -142,6 +142,10 @@ class MainWindow(QMainWindow):
         a_dir = QAction("直接打印文件夹…（按文件名顺序）", btn_print)
         a_dir.triggered.connect(self.act_print_folder_direct)
         m_print.addAction(a_dir)
+        m_print.addSeparator()
+        a_exp = QAction("导出合并 PDF…（A4·按列表顺序，发人直接打印）", btn_print)
+        a_exp.triggered.connect(self.act_export_pdf)
+        m_print.addAction(a_exp)
         btn_print.setDefaultAction(a_print)
         btn_print.setMenu(m_print)
         btn_print.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
@@ -1299,6 +1303,63 @@ class MainWindow(QMainWindow):
         self.print_worker.progress.connect(on_prog)
         self.print_worker.done.connect(on_done)
         self.print_worker.start()
+
+    def act_export_pdf(self):
+        """把当前清单（参与打印的）合并导出为一份 A4 PDF，交给别人的打印机直接打"""
+        if not self.items:
+            QMessageBox.information(self, "提示", "请先添加发票文件夹")
+            return
+        printable = [it for it in self.items if it.include_print and it.has_file]
+        if not printable:
+            QMessageBox.information(self, "提示", "没有可导出的票据（可勾选「参与打印」）")
+            return
+        ordered = [m for _label, members in
+                   trip_grouper.build_trip_tree(self.items, labels=self.trip_labels)
+                   for m in members]
+        by_uid = {it.uid: it for it in printable}
+        seq = [by_uid[m.uid] for m in ordered if m.uid in by_uid]
+
+        from datetime import datetime as _dt
+        default_name = os.path.join(
+            self.output_dir or "",
+            f"报销合并_A4_{_dt.now():%Y%m%d_%H%M}.pdf")
+        path, _flt = QFileDialog.getSaveFileName(
+            self, "导出合并 PDF（A4 · 按列表顺序）", default_name, "PDF 文件 (*.pdf)")
+        if not path:
+            return
+        from ..core.exportpdf import export_a4_pdf
+        dlg = QDialog(self)
+        dlg.setWindowTitle("正在生成合并 PDF……")
+        v = QVBoxLayout(dlg)
+        bar = QProgressBar(); bar.setRange(0, len(seq))
+        label = QLabel(""); label.setWordWrap(True)
+        v.addWidget(bar); v.addWidget(label)
+        dlg.show()
+        QApplication.processEvents()
+        try:
+            def _prog(i, n):
+                bar.setValue(i)
+                label.setText(f"正在合并：{i}/{n}")
+                QApplication.processEvents()
+            stats = export_a4_pdf(seq, path, progress=_prog)
+        except Exception as e:
+            dlg.close()
+            QMessageBox.critical(self, "导出失败", f"合并 PDF 失败：{e}")
+            return
+        dlg.close()
+        box = QMessageBox(self)
+        box.setWindowTitle("合并 PDF 已生成")
+        box.setText(f"共 {stats['pages']} 页 A4（{len(seq)} 张票据）\n{path}\n\n"
+                    "发给别人后用 PDF 阅读器打开，打印时选「实际大小 / 100%」即可，"
+                    "横竖版已按票据自动排好。")
+        b_open = box.addButton("打开文件", QMessageBox.ButtonRole.AcceptRole)
+        b_dir = box.addButton("打开所在文件夹", QMessageBox.ButtonRole.ActionRole)
+        box.addButton("关闭", QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        if box.clickedButton() is b_open:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+        elif box.clickedButton() is b_dir:
+            subprocess.Popen(["explorer", "/select,", os.path.normpath(path)])
 
     def act_settings(self):
         SettingsDialog(self.cfg, self).exec()

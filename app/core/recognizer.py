@@ -284,6 +284,24 @@ def parse_route(text: str, category: str) -> tuple[str, str]:
     return "", ""
 
 
+def parse_time(text: str, category: str) -> str:
+    """发车/起飞/上车时间 HH:MM（同一天多段交通排序用）"""
+    t = text.replace("\u3000", " ")
+    if category == "火车":
+        m = re.search(r"\d{4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日\s*(\d{1,2})[:：](\d{2})\s*开", t)
+        if m:
+            return f"{int(m.group(1)):02d}:{m.group(2)}"
+    if category == "飞机":
+        m = re.search(r"\d{4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日\s+(\d{1,2})[:：](\d{2})", t)
+        if m:
+            return f"{int(m.group(1)):02d}:{m.group(2)}"
+    if category in ("网约车", "出租车"):
+        m = re.search(r"\d{1,2}-\d{1,2}\s*(\d{1,2})[:：](\d{2})", t)
+        if m:
+            return f"{int(m.group(1)):02d}:{m.group(2)}"
+    return ""
+
+
 # ---------------------------------------------------------------- 票据内容
 def parse_content(text: str, filename: str, category: str, seller: str) -> str:
     t = text.replace("\u3000", " ")

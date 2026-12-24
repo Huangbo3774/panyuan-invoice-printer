@@ -109,12 +109,26 @@ def build_trip_tree(items: list[InvoiceItem],
     for it in items:
         groups.setdefault(it.trip, []).append(it)
 
+    by_uid = {it.uid: it for it in items}
+
+    def _time(it: InvoiceItem) -> str:
+        # 发票没有自己的时间时，继承配对行程单的时间，让配套票据排在一起
+        if it.time_str:
+            return it.time_str
+        mate = by_uid.get(it.paired_uid or "")
+        return mate.time_str if mate else ""
+
     def sort_key(it: InvoiceItem):
-        # 同日同额时：发票在前、行程单紧随其后（配套票据成组出现）
+        # 同日排序：①有发车/起飞/上车时间的按时间先后（多段火车/航班衔接正确）
+        # ②无时间的（酒店、报销单等）排在同日有时间的票据之后
+        # ③发票在前、行程单紧随其后（配套票据成组出现）
         stmt_rank = 1 if "行程单" in (it.content or "") else 0
+        t = _time(it)
         if it.order is not None:
             return (0, it.order, stmt_rank, it.regroup_signals())
-        return (1, 0, it.regroup_signals()[0], stmt_rank, it.source_name)
+        has_t = 0 if t else 1
+        return (1, 0, it.regroup_signals()[0], has_t,
+                t, stmt_rank, it.source_name)
 
     out = []
     for idx in sorted(groups):

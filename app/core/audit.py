@@ -79,7 +79,7 @@ def audit_items(items: list[InvoiceItem], trip_labels: dict | None = None) -> li
         # ---------------- 交通：连续性 + 返程闭环 ----------------
         legs = [m for m in members if m.category in TRANSPORT_CATS
                 and (_city(m.origin) or _city(m.dest))]
-        legs.sort(key=lambda m: m.regroup_signals())
+        legs.sort(key=lambda m: (m.date, m.time_str or '99:99', m.source_name))   # 同日按发车时间
         for i in range(len(legs) - 1):
             a, b = legs[i], legs[i + 1]
             da, ob = _city(a.dest), _city(b.origin)
