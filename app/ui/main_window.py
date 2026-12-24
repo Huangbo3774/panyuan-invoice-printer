@@ -97,24 +97,32 @@ class MainWindow(QMainWindow):
     def _build_ui(self):
         tb = QToolBar()
         tb.setMovable(False)
-        self._add_action(tb, "📂 扫描", self.act_scan,
-                         "扫描发票文件夹；已有清单保留，只处理新增/有变化的文件")
-        add_btn = QAction("➕ 添加 ▾", tb)
-        add_btn.setToolTip("追加文件/文件夹，或手工登记一张没有电子文件的票据（如纸质出租车票）")
-        m = QMenu(tb)
-        a_f = QAction("添加文件…", tb); a_f.triggered.connect(self.act_add_files)
-        a_d = QAction("添加文件夹…", tb); a_d.triggered.connect(self.act_add_folder)
-        a_m = QAction("手工登记票据（无文件）…", tb); a_m.triggered.connect(self.act_add_manual)
-        for a in (a_f, a_d, a_m):
+        # 入口统一为「添加」：默认点一下就选文件夹（最常见操作），
+        # 下拉里再选添加零散文件 / 手工登记票据
+        from PySide6.QtWidgets import QToolButton as _AddBtn
+        add_btn = _AddBtn(tb)
+        a_folder = QAction("➕ 添加文件夹 ▾", add_btn)
+        a_folder.setToolTip("选择放发票的文件夹，自动识别整理；已有清单保留，只处理新增/有变化的文件")
+        a_folder.triggered.connect(self.act_scan)
+        m = QMenu(add_btn)
+        a_d = QAction("添加文件夹…（整个目录）", add_btn); a_d.triggered.connect(self.act_scan)
+        a_f = QAction("添加文件…（零散挑几个）", add_btn); a_f.triggered.connect(self.act_add_files)
+        a_m = QAction("手工登记票据（无文件）…", add_btn); a_m.triggered.connect(self.act_add_manual)
+        for a in (a_d, a_f, a_m):
             m.addAction(a)
+        add_btn.setDefaultAction(a_folder)
         add_btn.setMenu(m)
-        tb.addAction(add_btn)
+        add_btn.setPopupMode(_AddBtn.ToolButtonPopupMode.MenuButtonPopup)
+        tb.addWidget(add_btn)
         self._add_action(tb, "🔄 重新分段", self.act_regroup,
                          "按最新日期/间隔重新切分差旅段（手动调整保留）")
         tb.addSeparator()
         self._add_action(tb, "✏️ 一键命名", self.act_rename,
                          "按模板重命名归档；你手动改过名/移动过的文件会被认领，不产生重复")
         self._add_action(tb, "📊 生成台账", self.act_ledger, "生成 Excel 报销台账")
+        self.action_audit = self._add_action(
+            tb, "🔍 自检", self.act_audit,
+            "检查交通是否闭环、住宿晚数是否覆盖行程，提示疑似缺失票据")
         tb.addSeparator()
         self._add_action(tb, "🖨 打印机", self.act_printers, "打印机中心：检测/连接/测试页")
         # 一键打印：带下拉（唯一真实打印机/上次选择时自动直连，不弹选择框）
@@ -337,6 +345,7 @@ class MainWindow(QMainWindow):
 
         a.triggered.connect(run_checked)
         tb.addAction(a)
+        return a
 
     # ================================================================ 拖放导入
     def dragEnterEvent(self, e):
@@ -447,6 +456,10 @@ class MainWindow(QMainWindow):
             msg += f"；{len(errors)} 个问题文件"
         if skipped_rename:
             msg += "；已跳过自动命名——整理好后点「✏️ 一键命名」归档"
+        issues = self._run_audit()
+        self._update_audit_badge(len(issues))
+        if issues:
+            msg += f"；自检发现 {len(issues)} 处疑似缺失（点「🔍 自检」查看）"
         self.status_text.setText(msg)
         self._save_session()
         if stats.get("new", 0) + stats.get("updated", 0) == 0 and not errors:
@@ -1005,12 +1018,56 @@ class MainWindow(QMainWindow):
                                  pinned_uids=self.pins)
         self.act_rename_silent()
         self.rebuild_tree()
+        self._update_audit_badge(len(self._run_audit()))
         self._save_session()
 
     def _refresh_totals(self):
         rows = ledger.dedupe_pairs(self.items)
         total = sum(it.amount or 0 for it in rows)
         self.total_label.setText(f"入账 {len(rows)} 条 · ¥{total:,.2f}")
+
+    # ------------------------------------------------ 台账自检
+    def _run_audit(self):
+        from ..core.audit import audit_items
+        return audit_items(self.items, self.trip_labels)
+
+    def _update_audit_badge(self, n: int):
+        act = getattr(self, "action_audit", None)
+        if act is not None:
+            act.setText(f"🔍 自检({n})" if n else "🔍 自检")
+
+    def act_audit(self):
+        if not self.items:
+            QMessageBox.information(self, "提示", "请先添加发票文件夹")
+            return
+        issues = self._run_audit()
+        self._update_audit_badge(len(issues))
+        dlg = QDialog(self)
+        dlg.setWindowTitle(f"台账自检 · 发现 {len(issues)} 处疑似缺失")
+        v = QVBoxLayout(dlg)
+        v.setContentsMargins(14, 12, 14, 12)
+        if not issues:
+            v.addWidget(QLabel("✔ 未发现明显缺失：交通闭环、住宿晚数都已覆盖。"))
+        else:
+            tip = QLabel("以下为自动检查结果，仅供核对参考（可能因当天往返等合理情形误报）：")
+            tip.setWordWrap(True)
+            v.addWidget(tip)
+            box = QTextEdit()
+            box.setReadOnly(True)
+            lines = []
+            for it in issues:
+                lines.append(f"[{it.kind}] {it.trip_label}")
+                lines.append(f"    {it.message}")
+            box.setPlainText("\n".join(lines))
+            box.setMinimumSize(520, 300)
+            v.addWidget(box, 1)
+        bb = QHBoxLayout()
+        b_ok = QPushButton("知道了")
+        b_ok.setProperty("class", "primary")
+        b_ok.clicked.connect(dlg.accept)
+        bb.addStretch(1); bb.addWidget(b_ok)
+        v.addLayout(bb)
+        dlg.exec()
 
     def act_ledger(self):
         if not self.items:

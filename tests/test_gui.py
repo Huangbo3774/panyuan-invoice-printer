@@ -50,10 +50,13 @@ class TestMainWindow:
         from PySide6.QtWidgets import QToolBar, QToolButton
         bar = window.findChildren(QToolBar)[0]
         texts = [a.text() for a in bar.actions() if a.text()]
-        for b in window.findChildren(QToolButton):      # 拆分按钮的默认动作
+        for b in window.findChildren(QToolButton):      # 拆分按钮：默认动作 + 下拉菜单项
             if b.defaultAction():
                 texts.append(b.defaultAction().text())
-        for need in ("扫描", "添加", "一键命名", "生成台账", "打印机", "一键打印", "设置"):
+            if b.menu():
+                texts += [a.text() for a in b.menu().actions() if a.text()]
+        for need in ("添加文件夹", "添加文件", "手工登记",
+                     "一键命名", "生成台账", "自检", "打印机", "一键打印", "设置"):
             assert any(need in t for t in texts), texts
 
 

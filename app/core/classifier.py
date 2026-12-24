@@ -7,9 +7,8 @@ import re
 from ..config import (CAT_FLIGHT, CAT_HOTEL, CAT_MEAL, CAT_OTHER, CAT_RIDE,
                       CAT_TAXI, CAT_TOLL, CAT_TRAIN, CAT_TRANSIT)
 
-# 有序规则：报销单 > 交通类 > 过路费 > 住宿餐饮 > 其他
+# 有序规则：交通类 > 过路费 > 住宿餐饮（报销单在 classify 里先精确判定）
 RULES: list[tuple[str, list[str]]] = [
-    (CAT_OTHER,   ["报销单", "MCBX-", "付款申请", "费用报销"]),
     (CAT_FLIGHT,  ["电子客票行程单", "航空运输", "航空电子客票", "航班号", "登机牌",
                    "民航发展基金", "机票", "ETICKET", "ETKT"]),
     (CAT_TRAIN,   ["铁路电子客票", "铁路客票", "铁路旅客", "12306", "乘车日期",
@@ -23,18 +22,33 @@ RULES: list[tuple[str, list[str]]] = [
     (CAT_MEAL,    ["餐饮", "餐费", "饭店", "酒楼", "餐厅", "饮食"]),
 ]
 
-# 归类到"其他"且默认不参与一键打印的关键词（报销单等非票据附件）
-NON_INVOICE_MARKS = ("报销单", "MCBX-", "付款申请", "费用报销")
+# 报销单（审批附件）的精确标记：必须命中"报销单号/出差报销单/费用报销单/MCBX-"等，
+# 不能只凭文件名里"报销单"三个字就误判——滴滴行程单的官方文件名就叫
+# 「滴滴出行行程报销单」，它其实是网约车行程单，必须参与打印与台账
+_REIMBURSE_RE = re.compile(r"报销单号|出差报销单|费用报销单|报销申请单|付款申请|MCBX-")
+# 明确是行程单/网约车票据的，永远不算报销单
+
+
+def _is_reimbursement_form(text: str, filename: str) -> bool:
+    blob = (text + "\n" + filename).replace("\u3000", " ")
+    # 仅当"文件名或文本开头"就表明是网约车行程单时才排除；
+    # 不能因报销单明细表里出现"打车-网约车"字样就放过
+    if "行程单" in filename or "滴滴" in filename:
+        return False
+    if any(m in blob[:120] for m in ("滴滴出行", "DIDI TRAVEL", "行程单")):
+        return False
+    return bool(_REIMBURSE_RE.search(blob))
 
 
 def classify(text: str, filename: str) -> tuple[str, bool]:
     """返回 (分类, 是否默认参与打印)"""
     blob = (text + "\n" + filename).replace("\u3000", " ")
+    if _is_reimbursement_form(text, filename):
+        return CAT_OTHER, False
     for cat, keywords in RULES:
         for kw in keywords:
             if kw in blob:
-                include = not any(m in blob for m in NON_INVOICE_MARKS)
-                return cat, include
+                return cat, True
     return CAT_OTHER, True
 
 

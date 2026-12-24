@@ -19,10 +19,17 @@ def get_ocr():
     return _ocr_engine
 
 
+def _normalize(text: str) -> str:
+    """NFKC 归一化：发票 PDF 里常见的康熙部首/兼容字形（电⼦→电子、
+    ⽇期→日期）统一成标准字符，否则关键词与日期正则全部失配。"""
+    import unicodedata
+    return unicodedata.normalize("NFKC", text)
+
+
 def extract_pdf_text(pdf_path: str) -> str:
     doc = fitz.open(pdf_path)
     try:
-        return "\n".join(page.get_text() for page in doc)
+        return _normalize("\n".join(page.get_text() for page in doc))
     finally:
         doc.close()
 
@@ -45,7 +52,7 @@ def ocr_pdf(pdf_path: str, dpi: int = 220) -> str:
                 os.remove(tmp)
     finally:
         doc.close()
-    return "\n".join(lines)
+    return _normalize("\n".join(lines))
 
 
 # ---------------------------------------------------------------- 金额
@@ -247,6 +254,8 @@ def parse_seller(text: str, category: str = "") -> str:
             return m.group(1)
     tokens = re.findall(r"([\u4e00-\u9fa5]{2,15}(?:股份有限公司|有限责任公司|有限公司))", t)
     tokens = [x for x in tokens if "监制" not in x]
+    no_bank = [x for x in tokens if "银行" not in x]   # 备注里的开户行不算销售方
+    tokens = no_bank or tokens
     if len(tokens) >= 2:
         return tokens[-1]
     if tokens:

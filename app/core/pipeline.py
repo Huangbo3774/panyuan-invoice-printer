@@ -10,7 +10,7 @@ from PySide6.QtCore import QThread, Signal
 
 from ..config import Config
 from ..models import InvoiceItem, uid_for
-from . import classifier, converter, recognizer, scanner, trip_grouper
+from . import classifier, converter, pairing, recognizer, scanner, trip_grouper
 
 
 def recognize_item(item: InvoiceItem, cfg: Config, log=None) -> None:
@@ -125,7 +125,12 @@ def process_sources(sources, output_dir: str, cfg: Config,
         if item_cb:
             item_cb(item)
 
-    stats = {"new": n_new, "updated": n_upd, "kept": n_kept}
+    # 网约车发票 ↔ 行程单 配对（金额一致；发票采用行程真实时间）
+    pair_stats = pairing.pair_network_ride(items)
+    if pair_stats.get("paired"):
+        log(f"网约车发票/行程单配对成功 {pair_stats['paired']} 对")
+    stats = {"new": n_new, "updated": n_upd, "kept": n_kept,
+             "paired": pair_stats.get("paired", 0)}
     progress(n, n, "识别完成")
     return items, errors, stats
 

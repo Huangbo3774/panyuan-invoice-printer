@@ -110,9 +110,11 @@ def build_trip_tree(items: list[InvoiceItem],
         groups.setdefault(it.trip, []).append(it)
 
     def sort_key(it: InvoiceItem):
+        # 同日同额时：发票在前、行程单紧随其后（配套票据成组出现）
+        stmt_rank = 1 if "行程单" in (it.content or "") else 0
         if it.order is not None:
-            return (0, it.order, it.regroup_signals())
-        return (1,) + it.regroup_signals()
+            return (0, it.order, stmt_rank, it.regroup_signals())
+        return (1, 0, it.regroup_signals()[0], stmt_rank, it.source_name)
 
     out = []
     for idx in sorted(groups):

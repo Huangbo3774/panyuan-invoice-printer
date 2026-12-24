@@ -52,6 +52,7 @@ class InvoiceItem:
     manual_fields: set = field(default_factory=set)   # 人工修改过的字段名
     final_path: str = ""
     printed: bool = False
+    paired_uid: str = ""             # 配对票据（网约车：发票↔行程单互指）
 
     # ---------------------------------------------------------------- 工具
     @property
@@ -102,6 +103,7 @@ class InvoiceItem:
             "include_print": self.include_print, "edited": self.edited,
             "manual_fields": sorted(self.manual_fields),
             "final_path": self.final_path, "printed": self.printed,
+            "paired_uid": self.paired_uid,
         }
 
     @classmethod
@@ -129,4 +131,5 @@ class InvoiceItem:
         it.edited = d.get("edited", False)
         it.manual_fields = set(d.get("manual_fields", []))
         it.printed = d.get("printed", False)
+        it.paired_uid = d.get("paired_uid", "") or ""
         return it

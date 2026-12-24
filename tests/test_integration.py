@@ -129,7 +129,7 @@ class TestIncremental:
         items2, err, stats = pipeline.process_folder(
             full_run["sample"], full_run["out"], full_run["cfg"],
             existing=full_run["items"])
-        assert stats == {"new": 0, "updated": 0, "kept": 34}
+        assert stats["new"] == 0 and stats["updated"] == 0 and stats["kept"] == 34
         assert len(items2) == 34
 
     def test_人工修改字段保值(self, full_run):
