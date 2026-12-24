@@ -842,6 +842,8 @@ class MainWindow(QMainWindow):
                 menu.addAction("合并到上一分组", lambda: self._merge_group_up(ti))
             menu.addAction("只打印此分组…", lambda: self._print_group(ti))
             menu.addSeparator()
+            menu.addAction("删除该分组（仅从清单移除，文件保留）",
+                           lambda: self._delete_group(ti))
             menu.addAction("收起/展开此分组",
                            lambda: item.setExpanded(not item.isExpanded()))
         else:
@@ -862,6 +864,9 @@ class MainWindow(QMainWindow):
                 menu.addAction("清除本张手动调整", lambda: self._clear_manual(it))
             menu.addSeparator()
             menu.addAction("从列表移除（不删除源文件/输出）", lambda: self._remove_item(it))
+            if it.source_path and os.path.isfile(it.source_path):
+                menu.addAction("删除源文件…（高危·进回收站可找回）",
+                               lambda: self._delete_source(it))
         menu.exec(self.tree.viewport().mapToGlobal(pos))
 
     # ---- 分组操作 ----
@@ -978,6 +983,78 @@ class MainWindow(QMainWindow):
         it.trip_manual = False
         self.act_regroup()
 
+    def _delete_group(self, ti: int):
+        """删除整个差旅分组：只从清单移除，源文件与已生成文件都保留"""
+        top = self.tree.topLevelItem(ti)
+        members = self._group_members(ti)
+        if not members:
+            return
+        label = top.text(0) if top else "该分组"
+        n = len(members)
+        if QMessageBox.question(
+                self, "删除分组",
+                f"从清单移除分组「{label}」的 {n} 张票据？\n\n"
+                "源文件与已生成的输出文件都会保留，可随时重新添加。"
+        ) != QMessageBox.StandardButton.Yes:
+            return
+        uids = {m.uid for m in members}
+        self.items = [x for x in self.items if x.uid not in uids]
+        for u in uids:
+            self.pins.discard(u)
+        trip_no = top.data(0, Qt.ItemDataRole.UserRole + 1) if top else None
+        if trip_no is not None:
+            self.trip_labels.pop(trip_no, None)
+        self.rebuild_tree()
+        self._refresh_totals()
+        self._update_audit_badge(len(self._run_audit()))
+        self._save_session()
+        self.status_text.setText(f"已从清单移除分组「{label}」（{n} 张，源文件保留）")
+
+    def _delete_source(self, it: InvoiceItem):
+        """高危：把这张发票的源文件移入回收站，并清理清单项与已生成文件"""
+        src = it.source_path
+        if not src or not os.path.isfile(src):
+            QMessageBox.warning(self, "提示", "源文件已不存在，将从清单移除该票据。")
+            self._remove_item(it)
+            return
+        note = ""
+        if it.archive_origin:
+            note = ("\n注意：该票据来自压缩包「" + os.path.basename(it.archive_origin) +
+                    "」，删除解压副本后，重新添加该压缩包还会出现。")
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Critical)
+        box.setWindowTitle("删除源文件（高危操作）")
+        box.setText(f"确定删除这张发票的源文件吗？\n\n{it.display_name}\n{src}\n\n"
+                    "文件将移入回收站（可从回收站恢复），同时移除清单中的票据"
+                    "并清理已生成的文件。" + note)
+        b_del = box.addButton("删除源文件", QMessageBox.ButtonRole.DestructiveRole)
+        box.addButton("取消", QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        if box.clickedButton() is not b_del:
+            return
+        self._do_delete_source(it)
+
+    def _do_delete_source(self, it: InvoiceItem):
+        from ..core.filesafe import recycle_file, remove_quietly
+        ok = recycle_file(it.source_path) if it.source_path else False
+        if it.source_path and not ok:
+            QMessageBox.warning(self, "删除失败",
+                                f"无法删除源文件（可能被其他程序占用）：\n{it.source_path}")
+            return
+        remove_quietly(it.final_path)      # 本软件生成的输出副本
+        remove_quietly(it.pdf_path)        # 工作临时副本
+        self.items = [x for x in self.items if x.uid != it.uid]
+        self.pins.discard(it.uid)
+        if self.current and self.current.uid == it.uid:
+            self.current = None
+            self.preview.setText("源文件已删除")
+            self.btn_open.hide()
+        self.rebuild_tree()
+        self._refresh_totals()
+        self._update_audit_badge(len(self._run_audit()))
+        self._save_session()
+        self.status_text.setText(f"已删除源文件并移出清单：{it.display_name}")
+
     def _remove_item(self, it: InvoiceItem):
         self.items = [x for x in self.items if x.uid != it.uid]
         self.pins.discard(it.uid)
@@ -996,22 +1073,64 @@ class MainWindow(QMainWindow):
                                      trip_labels=self.trip_labels)
 
     def act_rename(self):
+        """一键命名：直接改源文件名（同目录、保留扩展名），再同步输出归档。
+        改名前先关闭软件内预览；若源文件被别的程序打开占用，提示关闭后重试。"""
         if not self.items:
             QMessageBox.information(self, "提示", "请先扫描文件夹")
             return
+        # 1) 先关闭当前打开的预览（释放文件句柄）
+        self.current = None
+        self.preview.clear()
+        self.preview.setText("正在批量重命名源文件……")
+        self.btn_open.hide()
+        QApplication.processEvents()
+
+        # 2) 批量改源文件名（被占用则提示关闭阅读器后重试）
+        tpl = self.cfg.get("name_template")
+        sstats = None
+        while True:
+            sstats = renamer.rename_sources(self.items, tpl)
+            if not sstats["locked"]:
+                break
+            box = QMessageBox(self)
+            box.setIcon(QMessageBox.Icon.Warning)
+            box.setWindowTitle("有发票正被其他程序打开")
+            box.setText("以下源文件被占用，暂时无法改名（请先关闭正在查看它的"
+                        "PDF 阅读器 / WPS / 预览窗口，然后点「重试」）：\n\n"
+                        + "\n".join(sstats["locked"][:10]))
+            b_retry = box.addButton("重试", QMessageBox.ButtonRole.AcceptRole)
+            box.addButton("跳过这些文件", QMessageBox.ButtonRole.RejectRole)
+            box.exec()
+            if box.clickedButton() is not b_retry:
+                break
+
+        # 3) uid 变了：把钉住的分组与台账标签引用同步过去
+        uid_map = sstats.get("uid_map") or {}
+        if uid_map:
+            self.pins = {uid_map.get(u, u) for u in self.pins}
+
+        # 4) 同步输出归档（_temp 工作副本 → 输出目录差旅文件夹）
         stats = self.act_rename_silent()
         self.rebuild_tree()
         self._refresh_totals()
+        self._update_audit_badge(len(self._run_audit()))
         self._save_session()
-        msg = [f"命名归档 {stats['ok']} 张"]
+
+        msg = [f"源文件已改名 {sstats['renamed']} 张（原目录直接改名，扩展名保留）"]
+        if sstats["unchanged"]:
+            msg.append(f"名字已符合模板 {sstats['unchanged']} 张")
+        if sstats["failed"]:
+            msg.append(f"失败 {sstats['failed']} 张")
+            if sstats["locked"]:
+                msg.append(f"被占用 {len(sstats['locked'])} 张（" +
+                           "、".join(sstats["locked"][:3]) + "）")
+        msg.append(f"输出归档 {stats['ok']} 张")
         if stats.get("adopted"):
-            msg.append(f"认领你手动改名/移动的文件 {stats['adopted']} 张（未产生重复）")
+            msg.append(f"认领你手动移动的文件 {stats['adopted']} 张")
         if stats.get("cleaned"):
             msg.append(f"清理失效旧文件 {stats['cleaned']} 个")
-        if stats.get("fail"):
-            msg.append(f"失败 {stats['fail']} 张")
         QMessageBox.information(self, "一键命名完成", "，".join(msg) +
-                                f"。输出目录：{self.output_dir}")
+                                f"。\n输出目录：{self.output_dir}")
 
     def act_regroup(self, pinned=None):
         if not self.items:

@@ -29,6 +29,10 @@ def run_cli(scan_dir: str, out_dir: str | None, gap: int) -> int:
         progress=lambda i, n, m: print(f"  [{i + 1}/{n}] {m}", flush=True),
         log=lambda m: print(f"  · {m}", flush=True))
     trip_grouper.group_trips(items, gap)
+    sstats = renamer.rename_sources(items, cfg.get("name_template"))
+    rename_msg = f"源文件改名 {sstats['renamed']} 张"
+    if sstats["locked"]:
+        rename_msg += f"（被占用 {len(sstats['locked'])} 张：" + "、".join(sstats["locked"][:3]) + "）"
     rstats = renamer.apply_renames(items, out, cfg.get("name_template"))
     xlsx = ledger.generate_ledger(items, out, cfg.get("subject_map"))
 
@@ -46,7 +50,7 @@ def run_cli(scan_dir: str, out_dir: str | None, gap: int) -> int:
             print("  -", e)
     total = sum(it.amount or 0 for it in ledger.dedupe_pairs(items))
     print(f"\n合计 {len(items)} 张，入账金额合计 ¥{total:,.2f}")
-    print(f"命名完成 {rstats['ok']} 张，失败 {rstats['fail']} 张")
+    print(f"{rename_msg}；输出归档 {rstats['ok']} 张，失败 {rstats['fail']} 张")
     print(f"台账：{xlsx}")
     return 0
 

@@ -193,3 +193,57 @@ def apply_renames(items: list[InvoiceItem], output_dir: str,
             manifest.pop(uid)
     save_manifest(output_dir, manifest)
     return stats
+
+def rename_sources(items: list[InvoiceItem], template: str) -> dict:
+    """一键命名（直接改源文件）：按模板把每张票据的原始文件就地重命名
+    （同目录、保留原扩展名）。成功后同步更新 source_path 与 uid，并修正
+    配对引用（paired_uid / pins 由调用方用 uid_map 同步）。
+
+    返回 {"renamed", "unchanged", "failed", "locked": [被占用文件名],
+          "errors": [出错描述], "uid_map": {旧uid: 新uid}}"""
+    from ..models import uid_for
+
+    stats = {"renamed": 0, "unchanged": 0, "failed": 0,
+             "locked": [], "errors": [], "uid_map": {}}
+    used: dict = {}
+    for it in items:
+        if not it.source_path or not os.path.isfile(it.source_path):
+            continue
+        d = os.path.dirname(it.source_path)
+        ext = os.path.splitext(it.source_path)[1].lower() or ".pdf"
+        base = build_name(it, template)
+        key = (d.lower(), (base + ext).lower())
+        used[key] = used.get(key, 0) + 1
+        suffix = used[key]
+        new_path = os.path.join(d, f"{base}{ext}" if suffix == 1 else f"{base}-{suffix}{ext}")
+        old_abs = os.path.normcase(os.path.abspath(it.source_path))
+        # 目标已存在（非本文件）时避让序号
+        while (os.path.exists(new_path)
+               and os.path.normcase(os.path.abspath(new_path)) != old_abs):
+            suffix += 1
+            new_path = os.path.join(d, f"{base}-{suffix}{ext}")
+        if os.path.normcase(os.path.abspath(new_path)) == old_abs:
+            stats["unchanged"] += 1
+            continue
+        old_path = it.source_path
+        try:
+            os.rename(old_path, new_path)
+        except PermissionError:
+            stats["failed"] += 1
+            stats["locked"].append(os.path.basename(old_path))
+            continue
+        except OSError as e:
+            stats["failed"] += 1
+            stats["errors"].append(f"{os.path.basename(old_path)}: {e}")
+            continue
+        old_uid = it.uid
+        it.source_path = new_path
+        new_uid = uid_for(new_path)
+        if new_uid != old_uid:
+            it.uid = new_uid
+            stats["uid_map"][old_uid] = new_uid
+            for other in items:
+                if other.paired_uid == old_uid:
+                    other.paired_uid = new_uid
+        stats["renamed"] += 1
+    return stats
