@@ -123,11 +123,12 @@ def build_trip_tree(items: list[InvoiceItem],
         # ②无时间的（酒店、报销单等）排在同日有时间的票据之后
         # ③发票在前、行程单紧随其后（配套票据成组出现）
         stmt_rank = 1 if "行程单" in (it.content or "") else 0
+        report_rank = 0 if (it.content or "") == "报销单" else 1   # 报销单永远排本段第一位
         t = _time(it)
         if it.order is not None:
-            return (0, it.order, stmt_rank, it.regroup_signals())
+            return (0, it.order, report_rank, stmt_rank, it.regroup_signals())
         has_t = 0 if t else 1
-        return (1, 0, it.regroup_signals()[0], has_t,
+        return (1, report_rank, 0, it.regroup_signals()[0], has_t,
                 t, stmt_rank, it.source_name)
 
     out = []

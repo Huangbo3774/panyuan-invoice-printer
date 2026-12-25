@@ -195,6 +195,30 @@ def parse_date(text: str, filename: str, category: str) -> tuple[date | None, st
     if m:
         return _d(m.group(1), m.group(2), m.group(3)), ""
 
+    # 退票费/改签费：业务时间 = 被退/被改的原航段日期（不是开票日期！）
+    if re.search(r"退票手续|退票费|改签手续|改签费", t):
+        # ① 航司备注里的原客票信息：ET票号:xxx 姓名 出发-到达 2026-11-27
+        m = re.search(r"ET\s*票号[:：]?\s*\w+[^\n]{0,40}?(\d{4})[-/年](\d{1,2})[-/月](\d{1,2})", t)
+        if m:
+            d1 = _d(m.group(1), m.group(2), m.group(3))
+            if d1:
+                return d1, ""
+        # ② 明确标注的原日期字段
+        m = re.search(r"(?:原航班日期|原乘机日期|原出行日期|原乘车日期|原日期|退票日期|改签日期)"
+                      r"[:：]?\s*" + _DATE_CN, t)
+        if m:
+            return _d(m.group(1), m.group(2), m.group(3)), ""
+        m = re.search(r"(?:原航班日期|原乘机日期|原出行日期|原乘车日期|原日期|退票日期|改签日期)"
+                      r"[:：]?\s*" + _DATE_ISO, t)
+        if m:
+            return _d(m.group(1), m.group(2), m.group(3)), ""
+        # ③ 备注区（备 注 之后）里的第一个日期
+        m_备注 = re.search(r"备\s*注(.{0,300})", t, re.S)
+        if m_备注:
+            d1 = _first_date(m_备注.group(1))
+            if d1:
+                return d1, ""
+
     if category == "火车":
         m = re.search(_DATE_CN + r"\s*\d{1,2}[:：]\d{2}\s*开", t)   # 乘车时间 xx:xx开
         if m:
@@ -305,6 +329,11 @@ def parse_time(text: str, category: str) -> str:
 # ---------------------------------------------------------------- 票据内容
 def parse_content(text: str, filename: str, category: str, seller: str) -> str:
     t = text.replace("\u3000", " ")
+    # 退票费/改签费（航司/铁路开的手续费专票，先定性）
+    if re.search(r"退票手续|退票费|退票手续费", t):
+        return "退票费"
+    if re.search(r"改签手续|改签费|改签手续费", t):
+        return "改签费"
     if re.search(r"航空运输电子客票行程单|电子客票行程单|行程单.*航空|航空.*行程单", t + filename):
         return "电子行程单" if category == "飞机" else "行程单"
     if re.search(r"铁路电子客票|铁路客票", t + filename):

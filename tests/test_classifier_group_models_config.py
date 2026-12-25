@@ -31,13 +31,14 @@ class TestClassifier:
         cat, _ = C.classify("通行费 行程单", "2026-06-11 23元高速票行程单.pdf")
         assert cat == "过路费"
 
-    def test_报销单不参与打印(self):
+    def test_报销单默认可打印(self):
+        # 报销单是系统填报生成的汇总单，本身就要打印（v1.6.3 用户明确）
         cat, include = C.classify("某某科技报销单 报销单号 MCBX-202610-1205", "MCBX-x.pdf")
-        assert cat == "其他" and include is False
+        assert cat == "其他" and include is True
 
     def test_文件名MCBX前缀(self):
         cat, include = C.classify("", "MCBX-202610-1207（差旅）.pdf")
-        assert include is False
+        assert cat == "其他" and include is True
 
     def test_无特征归其他(self):
         assert C.classify("一张神秘的纸", "x.pdf")[0] == "其他"

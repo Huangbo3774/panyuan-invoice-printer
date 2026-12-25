@@ -78,9 +78,11 @@ class TestRecognition:
         # 滴滴“发票+行程单”成对：32.3 / 88.4 / 101.4 / 106 各一对 + 260 发票单张
         assert rides == [32.3, 32.3, 88.4, 88.4, 101.4, 101.4, 106.0, 106.0, 260.0]
 
-    def test_报销单默认不打印(self, full_run):
+    def test_报销单默认打印且每组第一(self, full_run):
         bx = [i for i in full_run["items"] if i.content == "报销单"]
-        assert len(bx) == 3 and all(not i.include_print for i in bx)
+        assert len(bx) == 3 and all(i.include_print for i in bx)
+        for _label, members in trip_grouper.build_trip_tree(full_run["items"]):
+            assert members[0].content == "报销单"      # 每段第一位是汇总报销单
 
     def test_OFD行程单已转PDF_方向随票面(self, full_run):
         ofds = [i for i in full_run["items"] if i.kind == "ofd"]

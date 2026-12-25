@@ -44,7 +44,8 @@ def classify(text: str, filename: str) -> tuple[str, bool]:
     """返回 (分类, 是否默认参与打印)"""
     blob = (text + "\n" + filename).replace("\u3000", " ")
     if _is_reimbursement_form(text, filename):
-        return CAT_OTHER, False
+        # 报销单是系统里填报生成的汇总单，本身就是要打印的（排在每段第一位）
+        return CAT_OTHER, True
     for cat, keywords in RULES:
         for kw in keywords:
             if kw in blob:

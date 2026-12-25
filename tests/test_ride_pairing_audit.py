@@ -46,11 +46,11 @@ class TestReimburseVsRide:
         text = ("某某科技报销单 报销单号 MCBX-202610-1205 部门 报销类型 差旅报销 "
                 "费用明细 科目类型 业务发生时间 金额 差旅费 打车-网约车 2026-06-11 76.40")
         cat, include = classifier.classify(text, "MCBX-202610-1205.pdf")
-        assert cat == "其他" and include is False
+        assert cat == "其他" and include is True     # 汇总报销单要打印（排每段第一）
 
     def test_报销单号标记仍识别(self):
         cat, include = classifier.classify("出差报销单 报销单号 BX-001", "任意.pdf")
-        assert cat == "其他" and include is False
+        assert cat == "其他" and include is True
 
 
 class TestPairing:

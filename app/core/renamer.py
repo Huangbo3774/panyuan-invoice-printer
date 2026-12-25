@@ -114,6 +114,25 @@ def _find_moved_file(output_dir: str, old_path: str, ref_pdf: str) -> str | None
     return None
 
 
+def _safe_remove(path: str, output_dir: str, protected: set[str]) -> bool:
+    """【铁律】只允许删除输出目录之内、且不是任何票据源文件的文件。
+    任何越出输出目录的删除请求一律拒绝——源文件永远不可能被清理逻辑误删。"""
+    try:
+        p = os.path.normcase(os.path.abspath(path))
+        root = os.path.normcase(os.path.abspath(output_dir))
+    except (TypeError, OSError):
+        return False
+    if not p.startswith(root + os.sep):
+        return False
+    if p in protected:
+        return False
+    try:
+        os.remove(path)
+        return True
+    except OSError:
+        return False
+
+
 def apply_renames(items: list[InvoiceItem], output_dir: str,
                   template: str, trip_labels: dict | None = None) -> dict:
     """把工作 PDF 归档到 输出目录/差旅NN_xxx/<名称>.pdf，处理用户手动增删改移。
@@ -123,6 +142,9 @@ def apply_renames(items: list[InvoiceItem], output_dir: str,
 
     manifest = load_manifest(output_dir)
     stats = {"ok": 0, "fail": 0, "adopted": 0, "healed": 0, "cleaned": 0}
+    # 永远不删除任何票据的源文件（无论它位于哪里）
+    protected = {os.path.normcase(os.path.abspath(it.source_path))
+                 for it in items if it.source_path}
 
     tree = build_trip_tree(items, labels=trip_labels)
     folder_of: dict[str, str] = {}
@@ -162,13 +184,10 @@ def apply_renames(items: list[InvoiceItem], output_dir: str,
                 if found and os.path.abspath(found) == os.path.abspath(dest):
                     old_final = found
 
-            # ② 旧输出文件与目标不同 → 删除自己的旧产物
+            # ② 旧输出文件与目标不同 → 删除自己的旧产物（仅限输出目录内）
             if old_final and os.path.isfile(old_final) \
                     and os.path.abspath(old_final) != os.path.abspath(dest):
-                try:
-                    os.remove(old_final)
-                except OSError:
-                    pass
+                _safe_remove(old_final, output_dir, protected)
 
             # ③ 输出（copyfile 覆盖写：目标缺失=自愈重建，模板/分组变了=就地更新）
             if os.path.abspath(dest) != os.path.abspath(it.pdf_path):
@@ -181,14 +200,11 @@ def apply_renames(items: list[InvoiceItem], output_dir: str,
         except Exception:
             stats["fail"] += 1
 
-    # ④ 只清理自己生成、且已不属于任何 item 的文件（用户手工放的不在 manifest，绝不动）
+    # ④ 只清理自己生成、且已不属于任何 item 的文件（仅输出目录内、绝不删源文件）
     for uid, path in list(manifest.items()):
         if os.path.abspath(path) not in final_paths and os.path.isfile(path):
-            try:
-                os.remove(path)
+            if _safe_remove(path, output_dir, protected):
                 stats["cleaned"] += 1
-            except OSError:
-                pass
         if os.path.abspath(path) not in final_paths:
             manifest.pop(uid)
     save_manifest(output_dir, manifest)
