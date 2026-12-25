@@ -6,7 +6,7 @@ import sys
 import tempfile
 
 APP_NAME = "磐远发票批量打印助手"
-APP_VERSION = "1.6.3"
+APP_VERSION = "1.6.4"
 
 # 分类体系（文件命名用短名）
 CAT_FLIGHT = "飞机"

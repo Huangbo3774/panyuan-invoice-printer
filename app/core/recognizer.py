@@ -342,12 +342,22 @@ def parse_content(text: str, filename: str, category: str, seller: str) -> str:
         return "电子行程单"
     if category == "火车":
         return "铁路电子客票"
+    # 【铁律】判断"发票 vs 行程单"只看正文，不看文件名——
+    # 文件可能被人工或历史版本误命名（发票叫…-行程单），若信文件名会自我强化错误。
+    # 正文含"价税合计/发票号码"即为发票铁证，优先于任何"行程单"字样。
+    has_invoice_evidence = bool(re.search(r"价税合计|发票号码", t))
     if category in ("网约车", "出租车"):
-        return "行程单" if "行程单" in t + filename else "发票"
+        if has_invoice_evidence:
+            return "发票"
+        if re.search(r"DIDI\s*TRAVEL|TRIP\s*TABLE|行程起止日期", t, re.I):
+            return "行程单"
+        return "行程单" if "行程单" in t else "发票"
     if category == "住宿":
         return seller or "住宿"
     if category == "过路费":
-        return "通行费行程单" if re.search(r"行程单", text + filename) else "通行费发票"
+        # 高速票的"行程单"本身也是发票格式（正文含价税合计），只能按"行程单"字样
+        # （文件名/正文）区分——这是过路费独有的历史约定，网约车不适用此规则
+        return "通行费行程单" if re.search(r"行程单", t + filename) else "通行费发票"
     if re.search(r"报销单", t + filename):
         return "报销单"
     return "发票"
