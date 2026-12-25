@@ -67,7 +67,7 @@ class TestRecognition:
         assert bridged[0].date_text             # 6-12至6-18 区间被识别
 
     def test_火车与过路费(self, full_run):
-        trains = sorted(i.amount for i in full_run["items"] if i.category == "火车")
+        trains = sorted(i.amount for i in full_run["items"] if i.category in ("火车", "高铁"))
         tolls = sorted(i.amount for i in full_run["items"] if i.category == "过路费")
         assert trains == [66.0, 73.0]
         # 高速票“发票+行程单”成对：16×1对、23×2对（去/返程）、260 单张
@@ -135,7 +135,7 @@ class TestIncremental:
         assert len(items2) == 34
 
     def test_人工修改字段保值(self, full_run):
-        target = next(i for i in full_run["items"] if i.category == "火车")
+        target = next(i for i in full_run["items"] if i.category in ("火车", "高铁"))
         target.amount, target.date = 555.0, date(2026, 6, 15)
         target.manual_fields |= {"amount", "date"}
         _items3, _err, stats = pipeline.process_folder(

@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from ..models import InvoiceItem
 from .trip_grouper import _interval, build_trip_tree
 
-TRANSPORT_CATS = {"飞机", "火车"}
+TRANSPORT_CATS = {"飞机", "火车", "高铁"}
 _SUFFIX = re.compile(r"(国际机场|机场|航站楼|T\d+|[东南西北]?站|市)$")
 
 

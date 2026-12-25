@@ -6,11 +6,12 @@ import sys
 import tempfile
 
 APP_NAME = "磐远发票批量打印助手"
-APP_VERSION = "1.6.5"
+APP_VERSION = "1.7.0"
 
 # 分类体系（文件命名用短名）
 CAT_FLIGHT = "飞机"
 CAT_TRAIN = "火车"
+CAT_HSR = "高铁"
 CAT_RIDE = "网约车"
 CAT_TAXI = "出租车"
 CAT_TRANSIT = "公交地铁"
@@ -19,12 +20,12 @@ CAT_MEAL = "餐饮"
 CAT_TOLL = "过路费"
 CAT_OTHER = "其他"
 
-ALL_CATEGORIES = [CAT_FLIGHT, CAT_TRAIN, CAT_RIDE, CAT_TAXI, CAT_TRANSIT,
+ALL_CATEGORIES = [CAT_FLIGHT, CAT_TRAIN, CAT_HSR, CAT_RIDE, CAT_TAXI, CAT_TRANSIT,
                   CAT_HOTEL, CAT_MEAL, CAT_TOLL, CAT_OTHER]
 
 # 台账「科目类型」默认映射（可在设置中修改）
 DEFAULT_SUBJECT_MAP = {
-    CAT_FLIGHT: "飞机", CAT_TRAIN: "火车", CAT_RIDE: "打车-网约车",
+    CAT_FLIGHT: "飞机", CAT_TRAIN: "火车", CAT_HSR: "火车", CAT_RIDE: "打车-网约车",
     CAT_TAXI: "打车-出租车", CAT_TRANSIT: "公交地铁", CAT_HOTEL: "住宿费",
     CAT_MEAL: "餐饮", CAT_TOLL: "其他", CAT_OTHER: "其他",
 }

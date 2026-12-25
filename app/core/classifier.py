@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import re
 
-from ..config import (CAT_FLIGHT, CAT_HOTEL, CAT_MEAL, CAT_OTHER, CAT_RIDE,
-                      CAT_TAXI, CAT_TOLL, CAT_TRAIN, CAT_TRANSIT)
+from ..config import (CAT_FLIGHT, CAT_HOTEL, CAT_HSR, CAT_MEAL, CAT_OTHER,
+                      CAT_RIDE, CAT_TAXI, CAT_TOLL, CAT_TRAIN, CAT_TRANSIT)
 
 # 有序规则：交通类 > 过路费 > 住宿餐饮（报销单在 classify 里先精确判定）
 RULES: list[tuple[str, list[str]]] = [
@@ -49,6 +49,8 @@ def classify(text: str, filename: str) -> tuple[str, bool]:
     for cat, keywords in RULES:
         for kw in keywords:
             if kw in blob:
+                if cat == CAT_TRAIN and re.search(r"(?:^|[^A-Za-z0-9])([GDC]\d{1,4})(?=[^0-9]|$)", blob):
+                    return CAT_HSR, True    # G/D/C 车次 = 高铁/动车
                 return cat, True
     return CAT_OTHER, True
 

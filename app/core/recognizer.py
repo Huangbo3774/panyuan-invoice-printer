@@ -219,7 +219,7 @@ def parse_date(text: str, filename: str, category: str) -> tuple[date | None, st
             if d1:
                 return d1, ""
 
-    if category == "火车":
+    if category in ("火车", "高铁"):
         m = re.search(_DATE_CN + r"\s*\d{1,2}[:：]\d{2}\s*开", t)   # 乘车时间 xx:xx开
         if m:
             return _d(m.group(1), m.group(2), m.group(3)), ""
@@ -297,7 +297,7 @@ def parse_route(text: str, category: str) -> tuple[str, str]:
         m = re.search(r"自[：:]\s*[A-Z0-9]{2,4}\s*([\u4e00-\u9fa5]{2,6})\s*至[：:]\s*[A-Z0-9]{2,4}\s*([\u4e00-\u9fa5]{2,6})", t)
         if m:
             return m.group(1), m.group(2)
-    if category == "火车":
+    if category in ("火车", "高铁"):
         m = re.search(r"([\u4e00-\u9fa5]{2,8}站)\s+([\u4e00-\u9fa5]{2,8}站)\s+[A-Z]{1,2}\d+", t)
         if m:
             return m.group(1), m.group(2)
@@ -311,7 +311,7 @@ def parse_route(text: str, category: str) -> tuple[str, str]:
 def parse_time(text: str, category: str) -> str:
     """发车/起飞/上车时间 HH:MM（同一天多段交通排序用）"""
     t = text.replace("\u3000", " ")
-    if category == "火车":
+    if category in ("火车", "高铁"):
         m = re.search(r"\d{4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日\s*(\d{1,2})[:：](\d{2})\s*开", t)
         if m:
             return f"{int(m.group(1)):02d}:{m.group(2)}"
@@ -340,7 +340,7 @@ def parse_content(text: str, filename: str, category: str, seller: str) -> str:
         return "铁路电子客票"
     if category == "飞机":
         return "电子行程单"
-    if category == "火车":
+    if category in ("火车", "高铁"):
         return "铁路电子客票"
     # 【铁律】判断"发票 vs 行程单"只看正文，不看文件名——
     # 文件可能被人工或历史版本误命名（发票叫…-行程单），若信文件名会自我强化错误。

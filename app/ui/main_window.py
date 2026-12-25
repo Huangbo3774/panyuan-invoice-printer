@@ -11,7 +11,7 @@ import sys
 import uuid
 
 import fitz
-from PySide6.QtCore import QDate, Qt, QUrl
+from PySide6.QtCore import QDate, QSize, Qt, QUrl
 from PySide6.QtGui import QAction, QDesktopServices, QImage, QPixmap
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDateEdit,
                                QDialog, QDoubleSpinBox, QFileDialog, QFormLayout,
@@ -97,64 +97,80 @@ class MainWindow(QMainWindow):
     def _build_ui(self):
         tb = QToolBar()
         tb.setMovable(False)
+        tb.setIconSize(QSize(18, 18))
+        tb.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        from .icons import svg_icon
         # 入口统一为「添加」：默认点一下就选文件夹（最常见操作），
         # 下拉里再选添加零散文件 / 手工登记票据
         from PySide6.QtWidgets import QToolButton as _AddBtn
         add_btn = _AddBtn(tb)
-        a_folder = QAction("➕ 添加文件夹 ▾", add_btn)
+        a_folder = QAction(svg_icon("folder-plus"), "添加文件夹 ▾", add_btn)
         a_folder.setToolTip("选择放发票的文件夹，自动识别整理；已有清单保留，只处理新增/有变化的文件")
         a_folder.triggered.connect(self.act_scan)
         m = QMenu(add_btn)
-        a_d = QAction("添加文件夹…（整个目录）", add_btn); a_d.triggered.connect(self.act_scan)
-        a_f = QAction("添加文件…（零散挑几个）", add_btn); a_f.triggered.connect(self.act_add_files)
-        a_m = QAction("手工登记票据（无文件）…", add_btn); a_m.triggered.connect(self.act_add_manual)
+        a_d = QAction(svg_icon("folder-plus"), "添加文件夹…（整个目录）", add_btn)
+        a_d.triggered.connect(self.act_scan)
+        a_f = QAction(svg_icon("file-plus-2"), "添加文件…（零散挑几个）", add_btn)
+        a_f.triggered.connect(self.act_add_files)
+        a_m = QAction(svg_icon("clipboard-plus"), "手工登记票据（无文件）…", add_btn)
+        a_m.triggered.connect(self.act_add_manual)
         for a in (a_d, a_f, a_m):
             m.addAction(a)
         add_btn.setDefaultAction(a_folder)
         add_btn.setMenu(m)
         add_btn.setPopupMode(_AddBtn.ToolButtonPopupMode.MenuButtonPopup)
+        add_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         tb.addWidget(add_btn)
-        self._add_action(tb, "🔄 重新分段", self.act_regroup,
-                         "按最新日期/间隔重新切分差旅段（手动调整保留）")
+        self._add_action(tb, "重新分段", self.act_regroup,
+                         "按最新日期/间隔重新切分差旅段（手动调整保留）",
+                         icon="refresh-cw")
         tb.addSeparator()
-        self._add_action(tb, "✏️ 一键命名", self.act_rename,
-                         "按模板重命名归档；你手动改过名/移动过的文件会被认领，不产生重复")
-        self._add_action(tb, "📊 生成台账", self.act_ledger, "生成 Excel 报销台账")
+        self._add_action(tb, "一键命名", self.act_rename,
+                         "按模板直接重命名源文件并归档；你手动改过名/移动过的文件会被认领",
+                         icon="wand-sparkles")
+        self._add_action(tb, "生成台账", self.act_ledger, "生成 Excel 报销台账",
+                         icon="file-spreadsheet")
         self.action_audit = self._add_action(
-            tb, "🔍 自检", self.act_audit,
-            "检查交通是否闭环、住宿晚数是否覆盖行程，提示疑似缺失票据")
+            tb, "自检", self.act_audit,
+            "检查交通是否闭环、住宿晚数是否覆盖、报销单金额与明细是否一致",
+            icon="badge-check")
         tb.addSeparator()
-        self._add_action(tb, "🖨 打印机", self.act_printers, "打印机中心：检测/连接/测试页")
+        self._add_action(tb, "打印机", self.act_printers, "打印机中心：检测/连接/测试页",
+                         icon="printer")
         # 一键打印：带下拉（唯一真实打印机/上次选择时自动直连，不弹选择框）
         from PySide6.QtWidgets import QToolButton
         btn_print = QToolButton(tb)
-        a_print = QAction("▶ 一键打印", btn_print)
+        a_print = QAction(svg_icon("play"), "一键打印", btn_print)
         a_print.setToolTip("按列表顺序 A4 实际大小打印。只有一台真实打印机或上次用过某台时自动直连；点右侧箭头可手动选")
         a_print.triggered.connect(lambda: self.act_print(manual=False))
         m_print = QMenu(btn_print)
-        a_pick = QAction("选择打印机打印…", btn_print)
+        a_pick = QAction(svg_icon("printer"), "选择打印机打印…", btn_print)
         a_pick.triggered.connect(lambda: self.act_print(manual=True))
         m_print.addAction(a_pick)
         m_print.addSeparator()
-        a_pdf = QAction("直接打印文件…（不进清单）", btn_print)
+        a_pdf = QAction(svg_icon("play"), "直接打印文件…（不进清单）", btn_print)
         a_pdf.triggered.connect(self.act_print_files_direct)
         m_print.addAction(a_pdf)
-        a_dir = QAction("直接打印文件夹…（按文件名顺序）", btn_print)
+        a_dir = QAction(svg_icon("folder-open"), "直接打印文件夹…（按文件名顺序）", btn_print)
         a_dir.triggered.connect(self.act_print_folder_direct)
         m_print.addAction(a_dir)
         m_print.addSeparator()
-        a_exp = QAction("导出合并 PDF…（A4·按列表顺序，发人直接打印）", btn_print)
+        a_exp = QAction(svg_icon("combine"), "导出合并 PDF…（A4·按列表顺序，发人直接打印）", btn_print)
         a_exp.triggered.connect(self.act_export_pdf)
         m_print.addAction(a_exp)
         btn_print.setDefaultAction(a_print)
         btn_print.setMenu(m_print)
         btn_print.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
+        btn_print.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         tb.addWidget(btn_print)
         tb.addSeparator()
-        self._add_action(tb, "📁 输出目录", self.act_open_out, "打开输出文件夹")
-        self._add_action(tb, "⚙ 设置", self.act_settings, "命名模板、分段间隔等")
-        self._add_action(tb, "❓ 关于", self.act_about, "作者与联系方式")
-        self._add_action(tb, "🗑 清空", self.act_clear, "清空当前清单（不动已生成的文件）")
+        self._add_action(tb, "输出目录", self.act_open_out, "打开输出文件夹",
+                         icon="folder-open")
+        self._add_action(tb, "设置", self.act_settings, "命名模板、分段间隔等",
+                         icon="settings")
+        self._add_action(tb, "关于", self.act_about, "作者与联系方式", icon="info")
+        self._add_action(tb, "清空", self.act_clear, "清空当前清单（不动已生成的文件）",
+                         icon="trash-2")
         self.addToolBar(tb)
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
@@ -335,8 +351,11 @@ class MainWindow(QMainWindow):
         return app_logo(48)
 
     @staticmethod
-    def _add_action(tb, text, slot, tip):
+    def _add_action(tb, text, slot, tip, icon=None):
         a = QAction(text, tb)
+        if icon:
+            from .icons import svg_icon
+            a.setIcon(svg_icon(icon))
         a.setToolTip(tip)
 
         def run_checked():
@@ -615,8 +634,7 @@ class MainWindow(QMainWindow):
                                   + (f"\n{it.seller}" if it.seller else ""))
                 child.setToolTip(1, it.category)          # 类型列仅图标，悬浮显示类型名
                 child.setToolTip(3, it.date.strftime("%Y-%m-%d") if it.date else "")
-                child.setIcon(1, icons.icon_manual() if it.kind == "manual"
-                              else icons.icon_for_category(it.category))
+                child.setIcon(1, icons.icon_for_item(it))
                 child.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable
                                | Qt.ItemFlag.ItemIsUserCheckable
                                | Qt.ItemFlag.ItemIsDragEnabled)
