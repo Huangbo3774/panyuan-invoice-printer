@@ -95,6 +95,20 @@ def audit_items(items: list[InvoiceItem], trip_labels: dict | None = None) -> li
                     label, "交通",
                     f"缺少返程：从「{legs[0].origin}」出发，最后到达「{legs[-1].dest}」，"
                     f"未见返回「{legs[0].origin}」的交通票"))
+        # ---------------- 报销单核对：汇总金额应等于明细合计（防漏票） ----------------
+        reports = [m for m in members
+                   if (m.content or "") == "报销单" and m.amount is not None]
+        if reports:
+            from .ledger import dedupe_pairs
+            detail = round(sum(m.amount or 0 for m in dedupe_pairs(members)), 2)
+            report_total = round(sum(r.amount for r in reports), 2)
+            diff = round(report_total - detail, 2)
+            if abs(diff) >= 0.01:
+                issues.append(AuditIssue(
+                    label, "金额",
+                    f"报销单金额与明细合计不一致：报销单 ¥{report_total:,.2f}，"
+                    f"明细合计 ¥{detail:,.2f}，差 ¥{diff:+,.2f}——"
+                    f"请核对是发票缺失，还是有明细未纳入报销单"))
         # ---------------- 住宿：天数覆盖 ----------------
         span_start = min(m.date for m in dated)
         span_end = max(_interval(m)[1] for m in dated)

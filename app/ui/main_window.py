@@ -631,7 +631,9 @@ class MainWindow(QMainWindow):
                         child.setForeground(c, Qt.GlobalColor.darkYellow)
                 child.setData(0, Qt.ItemDataRole.UserRole, it.uid)
                 top.addChild(child)
-            top.setText(2, f"{sum(m.amount or 0 for m in members):g}")
+            # 汇总报销单的金额来自明细，不能重复计入段合计
+            detail_total = sum(m.amount or 0 for m in members if m.content != "报销单")
+            top.setText(2, f"{detail_total:g}")
             top.setText(3, f"{len(members)}张")
             top.setExpanded(True)
         self.summary.setText(f"{len(self.items)} 张")
