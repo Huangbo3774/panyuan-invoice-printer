@@ -56,7 +56,7 @@ class TestMainWindow:
             if b.menu():
                 texts += [a.text() for a in b.menu().actions() if a.text()]
         for need in ("添加文件夹", "添加文件", "手工登记",
-                     "一键命名", "生成台账", "自检", "打印机", "一键打印", "设置"):
+                     "一键命名", "生成台账", "发票齐全检查", "打印机设置", "一键打印", "设置"):
             assert any(need in t for t in texts), texts
 
 

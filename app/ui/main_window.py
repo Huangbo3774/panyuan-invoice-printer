@@ -11,7 +11,7 @@ import sys
 import uuid
 
 import fitz
-from PySide6.QtCore import QDate, QSize, Qt, QUrl
+from PySide6.QtCore import QDate, QSize, QTimer, Qt, QUrl
 from PySide6.QtGui import QAction, QDesktopServices, QImage, QPixmap
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDateEdit,
                                QDialog, QDoubleSpinBox, QFileDialog, QFormLayout,
@@ -92,6 +92,7 @@ class MainWindow(QMainWindow):
         self.setAcceptDrops(True)
         self._build_ui()
         self._load_session()
+        QTimer.singleShot(2500, self._auto_check_update)   # 启动后静默检查更新
 
     # ================================================================ UI
     def _build_ui(self):
@@ -131,11 +132,11 @@ class MainWindow(QMainWindow):
         self._add_action(tb, "生成台账", self.act_ledger, "生成 Excel 报销台账",
                          icon="file-spreadsheet")
         self.action_audit = self._add_action(
-            tb, "自检", self.act_audit,
+            tb, "发票齐全检查", self.act_audit,
             "检查交通是否闭环、住宿晚数是否覆盖、报销单金额与明细是否一致",
             icon="badge-check")
         tb.addSeparator()
-        self._add_action(tb, "打印机", self.act_printers, "打印机中心：检测/连接/测试页",
+        self._add_action(tb, "打印机设置", self.act_printers, "打印机中心：检测/连接/测试页",
                          icon="printer")
         # 一键打印：带下拉（唯一真实打印机/上次选择时自动直连，不弹选择框）
         from PySide6.QtWidgets import QToolButton
@@ -144,20 +145,26 @@ class MainWindow(QMainWindow):
         a_print.setToolTip("按列表顺序 A4 实际大小打印。只有一台真实打印机或上次用过某台时自动直连；点右侧箭头可手动选")
         a_print.triggered.connect(lambda: self.act_print(manual=False))
         m_print = QMenu(btn_print)
-        a_pick = QAction(svg_icon("printer"), "选择打印机打印…", btn_print)
+        a_pick = QAction(svg_icon("printer"), "手动选择打印机…", btn_print)
+        a_pick.setToolTip("给当前清单打印指定打印机（平时不用点，会自动选）")
         a_pick.triggered.connect(lambda: self.act_print(manual=True))
         m_print.addAction(a_pick)
         m_print.addSeparator()
-        a_pdf = QAction(svg_icon("play"), "直接打印文件…（不进清单）", btn_print)
+        a_pdf = QAction(svg_icon("play"), "打印选中的文件…（直接挑几个 PDF 打，不用整理）", btn_print)
         a_pdf.triggered.connect(self.act_print_files_direct)
         m_print.addAction(a_pdf)
-        a_dir = QAction(svg_icon("folder-open"), "直接打印文件夹…（按文件名顺序）", btn_print)
+        a_dir = QAction(svg_icon("folder-open"), "打印文件夹里的文件…（按文件名顺序全部打）", btn_print)
         a_dir.triggered.connect(self.act_print_folder_direct)
         m_print.addAction(a_dir)
         m_print.addSeparator()
-        a_exp = QAction(svg_icon("combine"), "导出合并 PDF…（A4·按列表顺序，发人直接打印）", btn_print)
+        a_exp = QAction(svg_icon("combine"), "导出选中差旅的 PDF…（每段一份：分组名_发票打印文件.pdf）", btn_print)
+        a_exp.setToolTip("按差旅段各生成一份 A4 打印文件，存到输出目录")
         a_exp.triggered.connect(self.act_export_pdf)
         m_print.addAction(a_exp)
+        a_exp2 = QAction(svg_icon("file-spreadsheet"), "导出文件夹的合并 PDF…（全部合成一份）", btn_print)
+        a_exp2.setToolTip("选一个文件夹，把里面的 PDF 按文件名顺序合成一份 A4 PDF，发给别人直接打印")
+        a_exp2.triggered.connect(self.act_export_folder_pdf)
+        m_print.addAction(a_exp2)
         btn_print.setDefaultAction(a_print)
         btn_print.setMenu(m_print)
         btn_print.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
@@ -174,6 +181,7 @@ class MainWindow(QMainWindow):
         self.addToolBar(tb)
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.splitter = splitter
 
         # ---------------- 左：票据清单（ZCode 式分组） ----------------
         left = QWidget()
@@ -304,9 +312,9 @@ class MainWindow(QMainWindow):
         rv.addWidget(self.scroll, 1)
         splitter.addWidget(right)
 
-        splitter.setStretchFactor(0, 4)
-        splitter.setStretchFactor(1, 6)
-        splitter.setSizes([470, 850])
+        splitter.setStretchFactor(0, 1)
+        splitter.setStretchFactor(1, 1)
+        splitter.setSizes([600, 600])          # 左右工作区默认等宽（首次显示后再等分一次）
         self.setCentralWidget(splitter)
 
         # 元数据联动（人工修改的字段永不自动覆盖）
@@ -838,6 +846,20 @@ class MainWindow(QMainWindow):
         if path:
             QDesktopServices.openUrl(QUrl.fromLocalFile(path))
 
+    def showEvent(self, e):
+        super().showEvent(e)
+        if getattr(self, "_split_equal_done", False):
+            return
+        self._split_equal_done = True
+
+        def _equal():
+            total = max(2, self.splitter.width())
+            self.splitter.setSizes([total // 2, total - total // 2])
+
+        from PySide6.QtCore import QTimer as _QT
+        _QT.singleShot(0, _equal)
+        _QT.singleShot(120, _equal)      # 会话恢复/首帧布局后再校正一次
+
     def resizeEvent(self, e):
         super().resizeEvent(e)
         if self.zoom_mode == "fitw" and self.current:
@@ -1177,7 +1199,7 @@ class MainWindow(QMainWindow):
     def _update_audit_badge(self, n: int):
         act = getattr(self, "action_audit", None)
         if act is not None:
-            act.setText(f"🔍 自检({n})" if n else "🔍 自检")
+            act.setText(f"发票齐全检查({n})" if n else "发票齐全检查")
 
     def act_audit(self):
         if not self.items:
@@ -1444,33 +1466,77 @@ class MainWindow(QMainWindow):
         self.print_worker.start()
 
     def act_export_pdf(self):
-        """把当前清单（参与打印的）合并导出为一份 A4 PDF，交给别人的打印机直接打"""
+        """按差旅段导出：每段一份 `分组名_发票打印文件.pdf`，存到输出目录"""
         if not self.items:
             QMessageBox.information(self, "提示", "请先添加发票文件夹")
             return
-        printable = [it for it in self.items if it.include_print and it.has_file]
-        if not printable:
+        if not any(it.include_print and it.has_file for it in self.items):
             QMessageBox.information(self, "提示", "没有可导出的票据（可勾选「参与打印」）")
             return
-        ordered = [m for _label, members in
-                   trip_grouper.build_trip_tree(self.items, labels=self.trip_labels)
-                   for m in members]
-        by_uid = {it.uid: it for it in printable}
-        seq = [by_uid[m.uid] for m in ordered if m.uid in by_uid]
+        from ..core.exportpdf import export_trips_pdfs
+        dlg = QDialog(self)
+        dlg.setWindowTitle("正在生成各差旅段的打印文件……")
+        v = QVBoxLayout(dlg)
+        bar = QProgressBar(); bar.setRange(0, 0)
+        label = QLabel(""); label.setWordWrap(True)
+        v.addWidget(bar); v.addWidget(label)
+        dlg.show()
+        QApplication.processEvents()
+        try:
+            made = export_trips_pdfs(self.items, self.output_dir,
+                                     trip_labels=self.trip_labels)
+        except Exception as e:
+            dlg.close()
+            QMessageBox.critical(self, "导出失败", f"生成失败：{e}")
+            return
+        dlg.close()
+        if not made:
+            QMessageBox.information(self, "提示", "没有可导出的差旅段")
+            return
+        lines = [os.path.basename(p) for p in made]
+        box = QMessageBox(self)
+        box.setWindowTitle(f"已生成 {len(made)} 份差旅打印文件")
+        box.setText("每段差旅一份（存到输出目录）：\n" + "\n".join("  · " + s for s in lines)
+                    + "\n\n发给别人后用 PDF 阅读器打开，打印选「实际大小 / 100%」即可。")
+        b_dir = box.addButton("打开输出目录", QMessageBox.ButtonRole.AcceptRole)
+        box.addButton("关闭", QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        if box.clickedButton() is b_dir:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(self.output_dir))
 
-        from datetime import datetime as _dt
-        default_name = os.path.join(
-            self.output_dir or "",
-            f"报销合并_A4_{_dt.now():%Y%m%d_%H%M}.pdf")
+    def act_export_folder_pdf(self):
+        """选一个文件夹，把里面所有 PDF 按文件名顺序合并成一份 A4 PDF"""
+        d = QFileDialog.getExistingDirectory(self, "选择要合并导出的文件夹（含子文件夹）")
+        if not d:
+            return
+        pdfs = []
+        for root, dirs, files in os.walk(d):
+            dirs.sort(key=self._natural_key)
+            for fn in sorted(files, key=self._natural_key):
+                if fn.lower().endswith(".pdf"):
+                    pdfs.append(os.path.join(root, fn))
+        if not pdfs:
+            QMessageBox.information(self, "提示", "该文件夹里没有 PDF 文件")
+            return
+        base = os.path.basename(os.path.normpath(d))
+        default_name = os.path.join(os.path.dirname(os.path.normpath(d)),
+                                    f"{base}_合并打印.pdf")
         path, _flt = QFileDialog.getSaveFileName(
-            self, "导出合并 PDF（A4 · 按列表顺序）", default_name, "PDF 文件 (*.pdf)")
+            self, "保存合并 PDF", default_name, "PDF 文件 (*.pdf)")
         if not path:
             return
         from ..core.exportpdf import export_a4_pdf
+        from ..models import InvoiceItem as _II
+        fake_items = []
+        for i, fp in enumerate(pdfs):
+            it = _II(uid=f"f{i}", source_path=fp, kind="pdf")
+            it.pdf_path = fp
+            it.include_print = True
+            fake_items.append(it)
         dlg = QDialog(self)
-        dlg.setWindowTitle("正在生成合并 PDF……")
+        dlg.setWindowTitle("正在合并 PDF……")
         v = QVBoxLayout(dlg)
-        bar = QProgressBar(); bar.setRange(0, len(seq))
+        bar = QProgressBar(); bar.setRange(0, len(fake_items))
         label = QLabel(""); label.setWordWrap(True)
         v.addWidget(bar); v.addWidget(label)
         dlg.show()
@@ -1480,7 +1546,7 @@ class MainWindow(QMainWindow):
                 bar.setValue(i)
                 label.setText(f"正在合并：{i}/{n}")
                 QApplication.processEvents()
-            stats = export_a4_pdf(seq, path, progress=_prog)
+            stats = export_a4_pdf(fake_items, path, progress=_prog)
         except Exception as e:
             dlg.close()
             QMessageBox.critical(self, "导出失败", f"合并 PDF 失败：{e}")
@@ -1488,17 +1554,13 @@ class MainWindow(QMainWindow):
         dlg.close()
         box = QMessageBox(self)
         box.setWindowTitle("合并 PDF 已生成")
-        box.setText(f"共 {stats['pages']} 页 A4（{len(seq)} 张票据）\n{path}\n\n"
-                    "发给别人后用 PDF 阅读器打开，打印时选「实际大小 / 100%」即可，"
-                    "横竖版已按票据自动排好。")
+        box.setText(f"共 {stats['pages']} 页 A4（{len(fake_items)} 个文件）\n{path}\n\n"
+                    "发给别人后用 PDF 阅读器打开，打印时选「实际大小 / 100%」即可。")
         b_open = box.addButton("打开文件", QMessageBox.ButtonRole.AcceptRole)
-        b_dir = box.addButton("打开所在文件夹", QMessageBox.ButtonRole.ActionRole)
         box.addButton("关闭", QMessageBox.ButtonRole.RejectRole)
         box.exec()
         if box.clickedButton() is b_open:
             QDesktopServices.openUrl(QUrl.fromLocalFile(path))
-        elif box.clickedButton() is b_dir:
-            subprocess.Popen(["explorer", "/select,", os.path.normpath(path)])
 
     def act_settings(self):
         SettingsDialog(self.cfg, self).exec()
@@ -1506,6 +1568,49 @@ class MainWindow(QMainWindow):
     def act_about(self):
         from .about_dialog import AboutDialog
         AboutDialog(self).exec()
+
+    # ------------------------------------------------ 在线更新（唯一联网行为）
+    def _auto_check_update(self):
+        """启动 2.5 秒后检查更新：24h 一次；下载完成后关闭软件自动安装重启"""
+        try:
+            if not self.cfg.get("auto_update", True):
+                return
+            import time as _t
+            last = float(self.cfg.get("last_update_check", 0) or 0)
+            if _t.time() - last < 86400:
+                return
+            from .update_flow import UpdateCheckThread, prompt_and_download, prompt_restart
+            self._upd_thread = UpdateCheckThread(self)
+
+            def on_found(meta):
+                self.cfg.set("last_update_check", _t.time())
+                self.cfg.save()
+                if not meta:
+                    return
+                if meta.get("version") == self.cfg.get("skipped_version", ""):
+                    return
+                action, zip_path = prompt_and_download(self, meta, allow_skip=True)
+                if action == "skip":
+                    self.cfg.set("skipped_version", meta.get("version", ""))
+                    self.cfg.save()
+                    return
+                if action == "downloaded" and zip_path:
+                    if prompt_restart(self, zip_path, meta):
+                        self.close()
+
+            self._upd_thread.found.connect(on_found)
+            self._upd_thread.start()
+        except Exception:
+            pass
+
+    def _install_pending_update_on_exit(self):
+        try:
+            from ..core import updater
+            pend = updater.pending_update()
+            if pend:
+                updater.apply_update(pend["zip"])
+        except Exception:
+            pass
 
     def closeEvent(self, e):
         if self.scan_worker and self.scan_worker.isRunning():
@@ -1515,6 +1620,7 @@ class MainWindow(QMainWindow):
             self.print_worker.wait(2000)
         self._save_session()
         self.cfg.save()
+        self._install_pending_update_on_exit()     # 退出后由脚本替换并重启
         super().closeEvent(e)
 
 

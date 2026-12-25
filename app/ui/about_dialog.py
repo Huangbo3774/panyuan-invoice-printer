@@ -90,12 +90,16 @@ class AboutDialog(QDialog):
         lay.addWidget(tip)
 
         bar = QHBoxLayout()
+        self.b_upd = QPushButton("检查更新")
+        self.b_upd.setToolTip("从 GitHub Releases 检查是否有新版本（唯一联网操作，可在设置中关闭）")
+        self.b_upd.clicked.connect(self._check_update)
+        bar.addWidget(self.b_upd)
+        bar.addStretch(1)
         b_mail = QPushButton("发送邮件")
         b_mail.setProperty("class", "primary")
         b_mail.clicked.connect(self._send_mail)
         b_ok = QPushButton("关闭")
         b_ok.clicked.connect(self.accept)
-        bar.addStretch(1)
         bar.addWidget(b_mail)
         bar.addWidget(b_ok)
         lay.addLayout(bar)
@@ -105,6 +109,28 @@ class AboutDialog(QDialog):
         old = self.b_copy.text()
         self.b_copy.setText("√ 已复制")
         QTimer.singleShot(1600, lambda: self.b_copy.setText(old))
+
+    def _check_update(self):
+        from PySide6.QtWidgets import QApplication, QMessageBox
+        from ..core import updater
+        from .update_flow import prompt_and_download, prompt_restart
+        self.b_upd.setEnabled(False)
+        self.b_upd.setText("正在检查更新……")
+        QApplication.processEvents()
+        try:
+            meta = updater.check_latest()
+        finally:
+            self.b_upd.setEnabled(True)
+            self.b_upd.setText("检查更新")
+        if not meta:
+            QMessageBox.information(self, "检查更新",
+                                    f"当前已是最新版本 v{APP_VERSION}。")
+            return
+        action, zip_path = prompt_and_download(self, meta, allow_skip=False)
+        if action != "downloaded" or not zip_path:
+            return
+        if prompt_restart(self, zip_path, meta):
+            QApplication.quit()
 
     def _send_mail(self):
         from PySide6.QtCore import QUrl

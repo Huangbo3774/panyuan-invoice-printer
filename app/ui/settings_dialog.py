@@ -54,6 +54,10 @@ class SettingsDialog(QDialog):
         self.chk_auto_rename.setChecked(self.cfg.get("scan_auto_rename", True))
         form.addRow("", self.chk_auto_rename)
 
+        self.chk_auto_update = QCheckBox("启动时自动检查更新（唯一联网行为，只查新版本号，不上传任何数据）")
+        self.chk_auto_update.setChecked(self.cfg.get("auto_update", True))
+        form.addRow("", self.chk_auto_update)
+
         self.combo_dpi = QComboBox()
         for v in (300, 400, 600, 1200):
             self.combo_dpi.addItem(f"{v} DPI", v)
@@ -104,6 +108,7 @@ class SettingsDialog(QDialog):
         self.cfg.set("name_template", self.edit_tpl.text().strip() or "{date}-{amount}元-{category}-{content}")
         self.cfg.set("use_ocr", self.chk_ocr.isChecked())
         self.cfg.set("scan_auto_rename", self.chk_auto_rename.isChecked())
+        self.cfg.set("auto_update", self.chk_auto_update.isChecked())
         self.cfg.set("print_dpi_cap", self.combo_dpi.currentData())
         smap = dict(self.cfg.get("subject_map", {}))
         for i in range(self.table.rowCount()):

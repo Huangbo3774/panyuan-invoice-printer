@@ -69,8 +69,32 @@ def build():
             for fn in files:
                 full = os.path.join(root, fn)
                 zf.write(full, os.path.relpath(full, DIST))
+    # 生成自动更新元数据 latest.json（随 Release 一起上传：
+    # gh release create vX dist/panjuan-vX-windows.zip dist/latest.json）
+    import hashlib
+    import json
+
+    def _sha256(pth):
+        h = hashlib.sha256()
+        with open(pth, "rb") as fh:
+            for chunk in iter(lambda: fh.read(1 << 20), b""):
+                h.update(chunk)
+        return h.hexdigest()
+
+    meta = {
+        "version": APP_VERSION,
+        "url": ("https://github.com/Huangbo3774/panyuan-invoice-printer"
+                f"/releases/download/v{APP_VERSION}/panjuan-v{APP_VERSION}-windows.zip"),
+        "sha256": _sha256(zip_path),
+        "size": os.path.getsize(zip_path),
+        "notes": f"v{APP_VERSION}",
+    }
+    latest_path = os.path.join(ROOT, "dist", "latest.json")
+    with open(latest_path, "w", encoding="utf-8") as fh:
+        json.dump(meta, fh, ensure_ascii=False, indent=2)
     print("打包完成：", DIST)
     print("压缩包：", zip_path)
+    print("更新元数据：", latest_path)
 
 
 if __name__ == "__main__":

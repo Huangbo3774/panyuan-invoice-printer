@@ -6,7 +6,7 @@ import sys
 import tempfile
 
 APP_NAME = "磐远发票批量打印助手"
-APP_VERSION = "1.7.0"
+APP_VERSION = "1.8.0"
 
 # 分类体系（文件命名用短名）
 CAT_FLIGHT = "飞机"
@@ -41,6 +41,9 @@ DEFAULT_CONFIG = {
     "print_dpi_cap": 600,          # 打印渲染 DPI 上限
     "printer_name": "",            # 上次选中的打印机
     "history_scan_dirs": [],
+    "auto_update": True,           # 启动时自动检查更新（仅此一处联网，可关闭）
+    "last_update_check": 0.0,      # 上次检查更新时间戳
+    "skipped_version": "",         # 用户选择跳过的版本
 }
 
 

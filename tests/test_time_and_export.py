@@ -130,5 +130,5 @@ class TestExportPdf:
         for b in w.findChildren(QToolButton):
             if b.menu():
                 texts += [a.text() for a in b.menu().actions() if a.text()]
-        assert any("导出合并 PDF" in t for t in texts), texts
+        assert any("导出" in t and "PDF" in t for t in texts), texts
         w.close()
