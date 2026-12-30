@@ -17,13 +17,15 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDateEdit,
                                QDialog, QDoubleSpinBox, QFileDialog, QFormLayout,
                                QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
                                QMainWindow, QMenu, QMessageBox, QProgressBar,
-                               QPushButton, QScrollArea, QSplitter, QToolBar,
-                               QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
+                               QProgressDialog, QPushButton, QScrollArea,
+                               QSplitter, QToolBar, QTreeWidget,
+                               QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from ..config import ALL_CATEGORIES, APP_NAME, APP_VERSION, Config
-from ..core import ledger, pipeline, renamer, trip_grouper
+from ..core import applog, ledger, mailbox, pipeline, renamer, trip_grouper
 from ..core.pipeline import PrintWorker, ScanWorker
 from ..models import InvoiceItem, uid_for
+from .mail_dialog import MailDialog, MailFetchThread
 from .printer_dialog import PrinterDialog
 from .settings_dialog import SettingsDialog
 
@@ -77,6 +79,12 @@ class MainWindow(QMainWindow):
         self._loading_meta = False
         self.output_dir: str = ""
         self._scan_dir: str = ""
+        self.mail_worker: MailFetchThread | None = None
+        self._mail_pd: QProgressDialog | None = None
+        self._mail_interactive = False
+        self._mail_summary = ""
+        self._suppress_nochange_info = False
+        self.mail_download_dir = ""
 
         self.setWindowTitle(f"{APP_NAME} v{APP_VERSION}")
         self._app_logo = self._load_app_logo()
@@ -93,6 +101,7 @@ class MainWindow(QMainWindow):
         self._build_ui()
         self._load_session()
         QTimer.singleShot(2500, self._auto_check_update)   # 启动后静默检查更新
+        QTimer.singleShot(6000, self._auto_mail_fetch)     # 启动后静默收邮箱（可关）
 
     # ================================================================ UI
     def _build_ui(self):
@@ -105,8 +114,8 @@ class MainWindow(QMainWindow):
         # 下拉里再选添加零散文件 / 手工登记票据
         from PySide6.QtWidgets import QToolButton as _AddBtn
         add_btn = _AddBtn(tb)
-        a_folder = QAction(svg_icon("folder-plus"), "添加文件夹 ▾", add_btn)
-        a_folder.setToolTip("选择放发票的文件夹，自动识别整理；已有清单保留，只处理新增/有变化的文件")
+        a_folder = QAction(svg_icon("folder-plus"), "添加 ▾", add_btn)
+        a_folder.setToolTip("添加文件夹 / 文件 / 从邮箱收取发票 / 手工登记，已有清单保留")
         a_folder.triggered.connect(self.act_scan)
         m = QMenu(add_btn)
         a_d = QAction(svg_icon("folder-plus"), "添加文件夹…（整个目录）", add_btn)
@@ -115,13 +124,25 @@ class MainWindow(QMainWindow):
         a_f.triggered.connect(self.act_add_files)
         a_m = QAction(svg_icon("clipboard-plus"), "手工登记票据（无文件）…", add_btn)
         a_m.triggered.connect(self.act_add_manual)
-        for a in (a_d, a_f, a_m):
-            m.addAction(a)
+        m.addAction(a_d)
+        m.addAction(a_f)
+        m.addSeparator()
+        a_mail = QAction(svg_icon("mail"), "从邮箱收取发票…（QQ 邮箱）", add_btn)
+        a_mail.triggered.connect(self.act_mail_fetch)
+        a_mset = QAction(svg_icon("settings"), "邮箱收取设置…（授权码/存放位置）", add_btn)
+        a_mset.triggered.connect(self.act_mail_settings)
+        m.addAction(a_mail)
+        m.addAction(a_mset)
+        m.addSeparator()
+        m.addAction(a_m)
         add_btn.setDefaultAction(a_folder)
         add_btn.setMenu(m)
         add_btn.setPopupMode(_AddBtn.ToolButtonPopupMode.MenuButtonPopup)
         add_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         tb.addWidget(add_btn)
+        self._add_action(tb, "邮箱收取", self.act_mail_fetch,
+                         "从 QQ 邮箱一键收取发票附件（只读，不删邮件，自动解压整理）",
+                         icon="mail")
         self._add_action(tb, "重新分段", self.act_regroup,
                          "按最新日期/间隔重新切分差旅段（手动调整保留）",
                          icon="refresh-cw")
@@ -409,6 +430,136 @@ class MainWindow(QMainWindow):
         self._remember_scan_dir(d)
         self._start_worker(folder=d)
 
+    # ================================================================ 邮箱收取
+    def _mail_ready(self) -> bool:
+        return bool((self.cfg.get("mail_address") or "").strip()
+                    and (self.cfg.get("mail_auth_enc") or "").strip())
+
+    def act_mail_settings(self):
+        MailDialog(self.cfg, self).exec()
+
+    def act_mail_fetch(self):
+        """一键收取：已配置就直接跑；第一次先弹一次邮箱设置。"""
+        if self.mail_worker and self.mail_worker.isRunning():
+            QMessageBox.information(self, "请稍候", "上一次邮箱收取还在进行中")
+            return
+        if not self._mail_ready():
+            if MailDialog(self.cfg, self).exec() != QDialog.DialogCode.Accepted:
+                return
+        self._start_mail_fetch(interactive=True)
+
+    def _start_mail_fetch(self, interactive: bool = True):
+        if self.scan_worker and self.scan_worker.isRunning():
+            if interactive:
+                QMessageBox.information(self, "请稍候", "正在扫描整理，请稍后再收邮箱")
+            return
+        self._mail_interactive = interactive
+        download_dir = (self.cfg.get("mail_download_dir")
+                        or mailbox.default_download_dir())
+        try:
+            os.makedirs(download_dir, exist_ok=True)
+        except OSError as e:
+            QMessageBox.warning(self, "存放位置不可用",
+                                f"无法创建邮箱收取目录：{download_dir}\n{e}")
+            return
+        self.mail_download_dir = download_dir
+        self.mail_worker = MailFetchThread(
+            self.cfg, download_dir, mailbox.default_index_path(), parent=self)
+        if interactive:
+            pd = QProgressDialog("正在连接邮箱…", "取消", 0, 0, self)
+            pd.setWindowTitle("从邮箱收取发票")
+            pd.setWindowModality(Qt.WindowModality.WindowModal)
+            pd.setMinimumDuration(0)
+            pd.setAutoClose(False)
+            pd.canceled.connect(self.mail_worker.cancel)
+            pd.show()
+            self._mail_pd = pd
+        self.mail_worker.progress.connect(self._mail_progress)
+        self.mail_worker.done.connect(self._mail_done)
+        self.mail_worker.failed.connect(self._mail_failed)
+        self.mail_worker.finished.connect(self._mail_worker_finished)
+        self.status_text.setText("正在从邮箱收取发票……（只读，不改已读、不删邮件）")
+        self.mail_worker.start()
+
+    def _mail_progress(self, i: int, n: int, msg: str):
+        pd = self._mail_pd
+        if pd is None:
+            return
+        if n > 0:
+            pd.setRange(0, n)
+            pd.setValue(i)
+        pd.setLabelText(msg)
+
+    def _close_mail_progress(self):
+        pd, self._mail_pd = self._mail_pd, None
+        if pd is not None:
+            pd.close()
+            pd.deleteLater()
+
+    def _mail_worker_finished(self):
+        w = self.sender()
+        if self.mail_worker is w:
+            self.mail_worker = None
+        if w is not None:
+            w.deleteLater()
+
+    @staticmethod
+    def _mail_result_text(res) -> str:
+        parts = [f"检查 {res.messages} 封邮件", f"保存 {res.attachments} 个附件"]
+        if res.duplicates:
+            parts.append(f"跳过重复 {res.duplicates} 个")
+        if res.encrypted:
+            parts.append(f"{len(res.encrypted)} 个加密压缩包需手动解压")
+        if res.failed:
+            parts.append(f"{len(res.failed)} 个失败")
+        if res.cancelled:
+            parts.append("已取消（已下载的会保留）")
+        return "，".join(parts)
+
+    def _mail_done(self, res):
+        self._close_mail_progress()
+        summary = "邮箱收取完成：" + self._mail_result_text(res)
+        if res.saved:
+            if self.scan_worker and self.scan_worker.isRunning():
+                self._mail_summary = ""
+                self.status_text.setText(
+                    summary + f"；附件已存到 {self.mail_download_dir}，"
+                    "等当前扫描结束后再「添加」该文件夹即可")
+            else:
+                self._mail_summary = summary
+                self.status_text.setText(summary + "；正在识别整理…")
+                self._suppress_nochange_info = True
+                self._start_worker(folder=self.mail_download_dir)
+        else:
+            self._mail_summary = ""
+            self.status_text.setText(summary)
+        if res.failed:
+            applog.log_error("邮箱收取部分失败：\n" + "\n".join(res.failed))
+        if self._mail_interactive:
+            text = summary
+            if res.failed:
+                text += "\n\n失败明细（已写入 errors.log）：\n" + "\n".join(
+                    res.failed[:5])
+            if res.encrypted:
+                text += "\n\n加密压缩包：\n" + "\n".join(res.encrypted[:5])
+            QMessageBox.information(self, "邮箱收取", text)
+
+    def _mail_failed(self, err: str):
+        self._close_mail_progress()
+        self.status_text.setText("邮箱收取失败：" + err.splitlines()[0])
+        applog.log_error("邮箱收取失败：" + err)
+        if self._mail_interactive:
+            QMessageBox.critical(
+                self, "邮箱收取失败",
+                err + "\n\n可点「添加文件夹 ▾ → 邮箱收取设置…」检查邮箱、授权码和文件夹。")
+
+    def _auto_mail_fetch(self):
+        if not self.cfg.get("mail_auto_fetch", False):
+            return
+        if not self._mail_ready():
+            return
+        self._start_mail_fetch(interactive=False)
+
     def act_add_folder(self):
         d = QFileDialog.getExistingDirectory(self, "选择要追加的文件夹")
         if d:
@@ -490,14 +641,21 @@ class MainWindow(QMainWindow):
         issues = self._run_audit()
         self._update_audit_badge(len(issues))
         if issues:
-            msg += f"；自检发现 {len(issues)} 处疑似缺失（点「🔍 自检」查看）"
+            msg += f"；发票齐全检查发现 {len(issues)} 处疑似缺失（点「发票齐全检查」查看）"
+        if self._mail_summary:
+            msg = self._mail_summary + "；" + msg
+            self._mail_summary = ""
         self.status_text.setText(msg)
         self._save_session()
-        if stats.get("new", 0) + stats.get("updated", 0) == 0 and not errors:
+        if (stats.get("new", 0) + stats.get("updated", 0) == 0 and not errors
+                and not self._suppress_nochange_info):
             QMessageBox.information(self, "没有变化", "所选内容已在清单中且无变化。")
+        self._suppress_nochange_info = False
 
     def _scan_failed(self, err):
         self.progress.hide()
+        self._suppress_nochange_info = False
+        self._mail_summary = ""
         QMessageBox.critical(self, "扫描失败", f"扫描过程出错：{err}")
 
     def act_add_manual(self):
@@ -1569,7 +1727,7 @@ class MainWindow(QMainWindow):
         from .about_dialog import AboutDialog
         AboutDialog(self).exec()
 
-    # ------------------------------------------------ 在线更新（唯一联网行为）
+    # ------------------------------------------------ 在线更新（联网：只读取版本号）
     def _auto_check_update(self):
         """启动 2.5 秒后检查更新：24h 一次；下载完成后关闭软件自动安装重启"""
         try:
@@ -1615,6 +1773,9 @@ class MainWindow(QMainWindow):
     def closeEvent(self, e):
         if self.scan_worker and self.scan_worker.isRunning():
             self.scan_worker.wait(2000)
+        if self.mail_worker and self.mail_worker.isRunning():
+            self.mail_worker.cancel()
+            self.mail_worker.wait(3000)
         if self.print_worker and self.print_worker.isRunning():
             self.print_worker.cancel()
             self.print_worker.wait(2000)

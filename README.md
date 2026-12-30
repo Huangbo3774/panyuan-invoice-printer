@@ -4,11 +4,11 @@
 
 <p align="center"><img src="assets/lockup_dark_2400.png" width="360" alt="磐远数智"></p>
 
-**把出差发票一键变成「能交财务的东西」** —— 发票自动识别、分类、改名、生成 Excel 台账、按 A4 实际大小批量打印，一个 Windows 小工具全办了。**完全本地运行，不联网、不上传任何数据，MIT 开源免费。**
+**把出差发票一键变成「能交财务的东西」** —— 发票自动识别、分类、改名、生成 Excel 台账、按 A4 实际大小批量打印，一个 Windows 小工具全办了。**本地运行，不上传任何发票数据；只有「检查更新」和「邮箱收取」两处联网，均只读、可控。** MIT 开源免费。
 
 [![下载 Windows 版](https://img.shields.io/badge/下载-Windows%20绿色版-blue?style=for-the-badge&logo=windows)](../../releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-233%20passing-brightgreen)]()
+[![Tests](https://img.shields.io/badge/tests-341%20passing-brightgreen)]()
 
 <!-- TODO: 放一张 5 秒演示 GIF：左边拖入发票文件夹，右边列表分组+台账生成（录屏工具：ScreenToGif）
 ![演示](docs/demo.gif) -->
@@ -18,6 +18,7 @@
 1. 到 [**Releases**](../../releases/latest) 下载 `磐远发票批量打印助手_绿色版.zip`（约 171MB）
 2. 解压到任意文件夹，双击 `磐远发票批量打印助手.exe`
 3. 点「➕ 添加文件夹」选中放发票的文件夹，完事
+4. 发票还在邮箱里？点「✉ 邮箱收取」：填一次 QQ 邮箱授权码，之后一键把航司/12306/滴滴/高德/酒店的附件收下来，自动解压、去重、识别整理
 
 > 解压说明：绿色包自带 RAR/7Z/ZIP 解压能力，你的电脑**不需要装任何解压软件**。
 
@@ -28,7 +29,7 @@ py -3.11 -m pip install -r requirements.txt
 py -3.11 main.py                # 图形界面
 py -3.11 main.py --cli <目录>    # 无界面全流程
 py -3.11 make_fixtures.py       # 生成脱敏测试样例
-py -3.11 -m pytest tests -q     # 233 个测试
+py -3.11 -m pytest tests -q     # 341 个测试
 py -3.11 build_portable.py      # 打包绿色版
 ```
 
@@ -37,6 +38,7 @@ py -3.11 build_portable.py      # 打包绿色版
 | 你扔进去 | 你拿到 |
 |---|---|
 | 一个装满发票的文件夹（PDF / OFD / 拍照图片 / ZIP / 7Z / RAR） | 按「一次出差」自动分组的清单，彩色图标分类 |
+| QQ 邮箱里的发票邮件（航司/12306/滴滴/高德/酒店） | 一键把附件批量收下来，自动解压、按内容去重，直接进入识别整理 |
 | OFD 电子行程单（南航/深航…） | 按票面真实毫米尺寸转好的 PDF |
 | 什么都不做 | 自动命名（**原地改源文件名**）：`20260608-990元-飞机-电子行程单.pdf` |
 | 「📊 生成台账」一个点击 | Excel 台账（每段差旅序号重排、滴滴发票+行程单自动配对、用行程真实时间、不重复计钱） |
@@ -55,8 +57,9 @@ py -3.11 build_portable.py      # 打包绿色版
 - **差旅分段**：日期聚类 + 住宿区间桥接（周结酒店发票不会把行程切断），可手动拖拽调整并保值
 - **打印**：Win32 GDI 按打印机 DPI 1:1 映射（无缩放），横竖版自动、驱动不支持横版时旋转兜底
 - **零依赖解压**：ZIP（兼容国内工具 GBK 中文名）/ 7Z（py7zr）/ RAR（内置 RARLAB 官方 UnRAR.dll），全程静默无弹窗
+- **邮箱收取**：QQ/163/126 IMAP 只读拉取附件（`BODY.PEEK`，不改已读、不删邮件）；UID 增量 + 内容 sha256 去重；授权码用 Windows DPAPI 加密，仅存本机
 - **安全**：压缩包路径穿越防护；出错必弹框并写 `errors.log`
-- **测试**：pytest 233 例（单元/集成/GUI 离屏/冻结包端到端），`--run-frozen` 可测真实 exe
+- **测试**：pytest 341 例（单元/集成/GUI 离屏/冻结包端到端），`--run-frozen` 可测真实 exe
 </details>
 
 ## ❓ 常见问题
@@ -69,6 +72,8 @@ py -3.11 build_portable.py      # 打包绿色版
 
 **想改命名格式 / 科目名 / 分段天数？** 「⚙ 设置」里全可调。
 
+**发票在邮箱里懒得一封封下？** 「✉ 邮箱收取」→ 填一次 QQ 邮箱授权码（不是 QQ 密码），之后一键收附件；只读邮件，不改已读不删除。
+
 ## 💬 反馈与定制
 
 作者 **白马河** · 562163514@qq.com · 陕西西咸新区磐远数智科技事务所
@@ -76,4 +81,4 @@ py -3.11 build_portable.py      # 打包绿色版
 
 ## License
 
-[MIT](LICENSE) —— 随便用，记得这软件不联网，你的发票只属于你。
+[MIT](LICENSE) —— 随便用。软件本地运行、不上传发票数据；邮箱只读，随时可撤销授权码。你的发票只属于你。

@@ -6,7 +6,7 @@ import sys
 import tempfile
 
 APP_NAME = "磐远发票批量打印助手"
-APP_VERSION = "1.8.0"
+APP_VERSION = "1.9.0"
 
 # 分类体系（文件命名用短名）
 CAT_FLIGHT = "飞机"
@@ -44,6 +44,16 @@ DEFAULT_CONFIG = {
     "auto_update": True,           # 启动时自动检查更新（仅此一处联网，可关闭）
     "last_update_check": 0.0,      # 上次检查更新时间戳
     "skipped_version": "",         # 用户选择跳过的版本
+    # ---- 邮箱收取发票（IMAP 只读；授权码 DPAPI 加密后保存）----
+    "mail_provider": "qq",         # qq / 163 / 126 / custom
+    "mail_address": "",
+    "mail_auth_enc": "",           # dpapi:<base64>，绝不存明文
+    "mail_server": "",             # 自定义 IMAP 服务器（预设时留空）
+    "mail_port": 993,
+    "mail_folder": "INBOX",        # 只读这个文件夹（可指定「发票」文件夹）
+    "mail_days": 90,               # 首次收取回溯天数
+    "mail_download_dir": "",       # 空则默认 文档/磐远发票/邮箱收取
+    "mail_auto_fetch": False,      # 每次启动自动收取（默认关）
 }
 
 

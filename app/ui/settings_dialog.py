@@ -54,9 +54,13 @@ class SettingsDialog(QDialog):
         self.chk_auto_rename.setChecked(self.cfg.get("scan_auto_rename", True))
         form.addRow("", self.chk_auto_rename)
 
-        self.chk_auto_update = QCheckBox("启动时自动检查更新（唯一联网行为，只查新版本号，不上传任何数据）")
+        self.chk_auto_update = QCheckBox("启动时自动检查更新（只查新版本号，不上传任何数据）")
         self.chk_auto_update.setChecked(self.cfg.get("auto_update", True))
         form.addRow("", self.chk_auto_update)
+
+        self.btn_mail = QPushButton("邮箱收取设置（QQ 邮箱授权码 / 存放位置 / 启动自动收）…")
+        self.btn_mail.clicked.connect(self._open_mail)
+        form.addRow("", self.btn_mail)
 
         self.combo_dpi = QComboBox()
         for v in (300, 400, 600, 1200):
@@ -92,6 +96,10 @@ class SettingsDialog(QDialog):
         d = QFileDialog.getExistingDirectory(self, "选择输出目录", self.edit_out.text() or "")
         if d:
             self.edit_out.setText(d)
+
+    def _open_mail(self):
+        from .mail_dialog import MailDialog
+        MailDialog(self.cfg, self).exec()
 
     def _preview_tpl(self):
         it = InvoiceItem(uid="x", source_path="C:/示例/发票.pdf")

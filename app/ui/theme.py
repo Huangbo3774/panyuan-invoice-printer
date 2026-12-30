@@ -31,14 +31,14 @@ QToolBar {{
     border: none;
     border-bottom: 1px solid {BORDER};
     padding: 4px 8px;
-    spacing: 4px;
+    spacing: 3px;
 }}
 QToolBar QToolButton {{
     background: transparent;
     color: {TEXT};
     border: 1px solid transparent;
     border-radius: 6px;
-    padding: 5px 10px;
+    padding: 5px 8px;
 }}
 QToolBar QToolButton:hover {{ background: {BG_RAISED}; border-color: {BORDER}; }}
 QToolBar QToolButton:pressed {{ background: {SELECTION}; }}

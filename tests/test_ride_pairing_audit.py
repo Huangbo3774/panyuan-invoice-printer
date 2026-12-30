@@ -168,10 +168,12 @@ class TestEntryMerge:
         w.output_dir = str(tmp_path)
         btns = [b for b in w.findChildren(QToolButton) if b.defaultAction()]
         folder_btns = [b for b in btns
-                       if "添加文件夹" in b.defaultAction().text()]
+                       if "添加" in b.defaultAction().text()]
         assert folder_btns, [b.defaultAction().text() for b in btns]
         menu_texts = [a.text() for a in folder_btns[0].menu().actions()]
+        assert any("添加文件夹" in t for t in menu_texts)
         assert any("添加文件" in t for t in menu_texts)
+        assert any("从邮箱收取发票" in t for t in menu_texts)
         assert any("手工登记" in t for t in menu_texts)
         w.close()
 

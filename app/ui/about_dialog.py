@@ -91,7 +91,7 @@ class AboutDialog(QDialog):
 
         bar = QHBoxLayout()
         self.b_upd = QPushButton("检查更新")
-        self.b_upd.setToolTip("从 GitHub Releases 检查是否有新版本（唯一联网操作，可在设置中关闭）")
+        self.b_upd.setToolTip("从 GitHub Releases 检查是否有新版本（只读版本号，不上传任何数据，可在设置中关闭）")
         self.b_upd.clicked.connect(self._check_update)
         bar.addWidget(self.b_upd)
         bar.addStretch(1)

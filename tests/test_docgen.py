@@ -17,7 +17,7 @@ class TestUserManual:
         text = d[0].get_text() + d[1].get_text()
         for need in ("这是个什么软件", "能帮你解决什么问题", "怎么用？三步搞定",
                      "磐远发票批量打印助手", "白马河", "562163514@qq.com",
-                     "陕西西咸新区磐远数智科技事务所", "不联网", "A4"):
+                     "陕西西咸新区磐远数智科技事务所", "不上传", "A4"):
             assert need in text, need
         d.close()
 
