@@ -12,13 +12,13 @@ import uuid
 
 import fitz
 from PySide6.QtCore import QDate, QSize, QTimer, Qt, QUrl
-from PySide6.QtGui import QAction, QDesktopServices, QImage, QPixmap
-from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDateEdit,
-                               QDialog, QDoubleSpinBox, QFileDialog, QFormLayout,
-                               QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
-                               QMainWindow, QMenu, QMessageBox, QProgressBar,
-                               QProgressDialog, QPushButton, QScrollArea,
-                               QSplitter, QToolBar, QTreeWidget,
+from PySide6.QtGui import QAction, QColor, QDesktopServices, QImage, QPixmap
+from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QCheckBox, QComboBox,
+                               QDateEdit, QDialog, QDoubleSpinBox, QFileDialog,
+                               QFormLayout, QFrame, QHBoxLayout, QHeaderView,
+                               QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox,
+                               QProgressBar, QProgressDialog, QPushButton,
+                               QScrollArea, QSplitter, QToolBar, QTreeWidget,
                                QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from ..config import ALL_CATEGORIES, APP_NAME, APP_VERSION, Config
@@ -38,6 +38,24 @@ class TripTree(QTreeWidget):
         self.setSelectionMode(QTreeWidget.SelectionMode.SingleSelection)
         self.setDefaultDropAction(Qt.DropAction.MoveAction)
 
+    def drawBranches(self, painter, rect, index):
+        """只给差旅分组画一个细箭头，不画默认树线（选中行更干净）"""
+        from PySide6.QtCore import QRect
+        sel = self.selectionModel()
+        selected = bool(sel and sel.isSelected(index))
+        if index.parent().isValid():
+            if selected:                  # 盖住 Qt 在分支区画的焦点竖线，保持整行同色
+                painter.fillRect(rect, QColor("#242f4f"))
+            return
+        if selected:
+            painter.fillRect(rect, QColor("#242f4f"))
+        from .icons import svg_icon
+        name = "chevron-down" if self.isExpanded(index) else "chevron-right"
+        ic = svg_icon(name, color="#8b95a8", size=14)
+        r = QRect(rect.x() + (rect.width() - 14) // 2,
+                  rect.y() + (rect.height() - 14) // 2, 14, 14)
+        ic.paint(painter, r)
+
     def dropEvent(self, e):
         super().dropEvent(e)
         w = self.window()
@@ -46,20 +64,22 @@ class TripTree(QTreeWidget):
 
 
 class MetaBar(QFrame):
-    """两行元数据工具条"""
+    """票据信息卡：三行布局，字段清楚不拥挤"""
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("metaBar")
         self._lay = QVBoxLayout(self)
-        self._lay.setContentsMargins(10, 8, 10, 8)
-        self._lay.setSpacing(6)
+        self._lay.setContentsMargins(14, 12, 14, 12)
+        self._lay.setSpacing(10)
 
-    def add_row(self, widgets):
+    def add_row(self, widgets, stretch_last=False, stretch=()):
         h = QHBoxLayout()
         h.setSpacing(8)
-        for w in widgets:
-            h.addWidget(w)
-        h.addStretch(1)
+        n = len(widgets)
+        for i, w in enumerate(widgets):
+            h.addWidget(w, 1 if (i in stretch or (stretch_last and i == n - 1)) else 0)
+        if not stretch and not stretch_last:
+            h.addStretch(1)
         self._lay.addLayout(h)
 
 
@@ -114,7 +134,7 @@ class MainWindow(QMainWindow):
         # 下拉里再选添加零散文件 / 手工登记票据
         from PySide6.QtWidgets import QToolButton as _AddBtn
         add_btn = _AddBtn(tb)
-        a_folder = QAction(svg_icon("folder-plus"), "添加 ▾", add_btn)
+        a_folder = QAction(svg_icon("folder-plus"), "添加", add_btn)
         a_folder.setToolTip("添加文件夹 / 文件 / 从邮箱收取发票 / 手工登记，已有清单保留")
         a_folder.triggered.connect(self.act_scan)
         m = QMenu(add_btn)
@@ -207,8 +227,8 @@ class MainWindow(QMainWindow):
         # ---------------- 左：票据清单（ZCode 式分组） ----------------
         left = QWidget()
         lv = QVBoxLayout(left)
-        lv.setContentsMargins(8, 8, 4, 8)
-        lv.setSpacing(6)
+        lv.setContentsMargins(14, 12, 8, 10)
+        lv.setSpacing(10)
         head = QHBoxLayout()
         t = QLabel("票据清单")
         t.setProperty("class", "title")
@@ -221,10 +241,12 @@ class MainWindow(QMainWindow):
 
         # 局部小工具：搜索 / 类型筛选 / 展开・收起
         tools = QHBoxLayout()
-        tools.setSpacing(6)
+        tools.setSpacing(8)
         self.edit_search = QLineEdit()
-        self.edit_search.setPlaceholderText("搜索：名称/类型/金额/日期/酒店")
+        self.edit_search.setPlaceholderText("搜索名称 / 类型 / 金额 / 日期 / 酒店")
         self.edit_search.setClearButtonEnabled(True)
+        self.edit_search.addAction(svg_icon("search", color="#7f8ba1", size=15),
+                                   QLineEdit.ActionPosition.LeadingPosition)
         self.edit_search.textChanged.connect(self._apply_filter)
         tools.addWidget(self.edit_search, 1)
         self.combo_filter = QComboBox()
@@ -232,13 +254,15 @@ class MainWindow(QMainWindow):
         for _cat in ALL_CATEGORIES:
             self.combo_filter.addItem(_cat, _cat)
         self.combo_filter.currentIndexChanged.connect(lambda _i: self._apply_filter())
-        self.combo_filter.setMinimumWidth(86)
+        self.combo_filter.setMinimumWidth(104)
         tools.addWidget(self.combo_filter)
         from PySide6.QtWidgets import QToolButton as _TB
         self.btn_expand = _TB(); self.btn_expand.setText("展开")
+        self.btn_expand.setProperty("class", "subtle")
         self.btn_expand.setToolTip("展开全部差旅分组")
         self.btn_expand.clicked.connect(lambda: self._expand_all(True))
         self.btn_collapse = _TB(); self.btn_collapse.setText("收起")
+        self.btn_collapse.setProperty("class", "subtle")
         self.btn_collapse.setToolTip("收起全部差旅分组")
         self.btn_collapse.clicked.connect(lambda: self._expand_all(False))
         tools.addWidget(self.btn_expand)
@@ -247,15 +271,23 @@ class MainWindow(QMainWindow):
 
         self.tree = TripTree()
         self.tree.setColumnCount(5)
-        self.tree.setHeaderLabels(["文件", "类", "金额", "日期", "印"])
-        # 列宽：文件列吃满剩余空间；类型列仅图标；打印列两个汉字宽
+        self.tree.setHeaderLabels(["文件名", "发票类型", "发票金额", "发生日期", "打印"])
+        # 列宽：文件名吃满剩余空间；其余按完整表头固定宽度
         hdr = self.tree.header()
         hdr.setStretchLastSection(False)          # 末列（打印勾选）不吃余宽
         hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        for col, w in ((1, 34), (2, 62), (3, 66), (4, 28)):
+        for col, w in ((1, 78), (2, 84), (3, 84), (4, 46)):
             hdr.setSectionResizeMode(col, QHeaderView.ResizeMode.Fixed)
             hdr.resizeSection(col, w)
+        hi = self.tree.headerItem()
+        for col, al in ((1, Qt.AlignmentFlag.AlignCenter),
+                        (2, Qt.AlignmentFlag.AlignRight),
+                        (3, Qt.AlignmentFlag.AlignCenter),
+                        (4, Qt.AlignmentFlag.AlignCenter)):
+            hi.setTextAlignment(col, al | Qt.AlignmentFlag.AlignVCenter)
+        self.tree.setIconSize(QSize(18, 18))
         self.tree.setAlternatingRowColors(True)
+        self.tree.setIndentation(18)
         self.tree.itemSelectionChanged.connect(self.on_select)
         self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._tree_menu)
@@ -266,69 +298,111 @@ class MainWindow(QMainWindow):
         # ---------------- 右：预览 + 元数据 ----------------
         right = QWidget()
         rv = QVBoxLayout(right)
-        rv.setContentsMargins(4, 8, 8, 8)
-        rv.setSpacing(8)
+        rv.setContentsMargins(8, 12, 14, 10)
+        rv.setSpacing(10)
+
+        rhead = QHBoxLayout()
+        rt = QLabel("票据详情")
+        rt.setProperty("class", "title")
+        self.detail_hint = QLabel("修改即时生效")
+        self.detail_hint.setProperty("class", "faint")
+        rhead.addWidget(rt)
+        rhead.addStretch(1)
+        rhead.addWidget(self.detail_hint)
+        rv.addLayout(rhead)
 
         meta = MetaBar()
 
         def lbl(s):
             b = QLabel(s)
-            b.setProperty("class", "dim")
+            b.setProperty("class", "field")
             return b
 
         self.cmb_cat = QComboBox(); self.cmb_cat.addItems(ALL_CATEGORIES)
-        self.cmb_cat.setMinimumWidth(76)
+        self.cmb_cat.setMinimumWidth(86)
         self.cmb_cat.setToolTip("票据类型")
         self.spin_amount = QDoubleSpinBox(); self.spin_amount.setRange(0, 10_000_000)
         self.spin_amount.setDecimals(2); self.spin_amount.setPrefix("¥ ")
-        self.spin_amount.setMinimumWidth(100)
+        self.spin_amount.setMinimumWidth(112)
         self.dt_date = QDateEdit(calendarPopup=True); self.dt_date.setDisplayFormat("yyyy-MM-dd")
-        self.dt_date.setMinimumWidth(150)
+        self.dt_date.setMinimumWidth(160)
+        self.dt_date.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
+        self.dt_date.setDate(QDate.currentDate())
         self.dt_date.setToolTip("业务发生日期（乘车/乘机/入住日）")
-        self.edit_content = QLineEdit(); self.edit_content.setPlaceholderText("票据内容")
+        self.edit_content = QLineEdit(); self.edit_content.setPlaceholderText("票据内容，如：电子行程单 / 住宿费")
         self.cmb_form = QComboBox(); self.cmb_form.addItems(["电子发票", "纸质发票"])
         self.cmb_form.setToolTip("发票形式")
-        self.cmb_form.setMinimumWidth(88)
+        self.cmb_form.setMinimumWidth(96)
         self.chk_print = QCheckBox("参与打印")
         self.chk_print.setToolTip("是否参与一键打印")
 
         self.edit_origin = QLineEdit(); self.edit_origin.setPlaceholderText("出发地")
+        self.edit_origin.setMinimumWidth(80)
         self.edit_dest = QLineEdit(); self.edit_dest.setPlaceholderText("到达地")
-        self.edit_seller = QLineEdit(); self.edit_seller.setPlaceholderText("销售方/酒店")
+        self.edit_dest.setMinimumWidth(80)
         self.edit_note = QLineEdit(); self.edit_note.setPlaceholderText("备注（写入台账）")
 
+        # 三行：类型/金额/日期 ｜ 内容/备注 ｜ 形式/参与打印/行程；销售方自动识别只用于台账，不占编辑位
         meta.add_row([lbl("类型"), self.cmb_cat, lbl("金额"), self.spin_amount,
-                      lbl("日期"), self.dt_date, self.cmb_form])
-        meta.add_row([self.chk_print, lbl("内容"), self.edit_content,
-                      lbl("行程"), self.edit_origin, lbl("→"), self.edit_dest,
-                      lbl("销售方"), self.edit_seller, lbl("备注"), self.edit_note])
+                      lbl("日期"), self.dt_date])
+        meta.add_row([lbl("内容"), self.edit_content, lbl("备注"), self.edit_note],
+                     stretch=(1, 3))
+        meta.add_row([lbl("形式"), self.cmb_form, self.chk_print, lbl("行程"),
+                      self.edit_origin, lbl("→"), self.edit_dest])
         rv.addWidget(meta)
 
         ptool = QHBoxLayout()
+        ptool.setSpacing(8)
         self.page_label = QLabel("— / —")
-        self.page_label.setProperty("class", "dim")
-        b_prev = QPushButton("◀"); b_prev.setFixedWidth(34); b_prev.clicked.connect(lambda: self._nav_page(-1))
-        b_next = QPushButton("▶"); b_next.setFixedWidth(34); b_next.clicked.connect(lambda: self._nav_page(1))
-        b_fitw = QPushButton("适应宽度"); b_fitw.clicked.connect(lambda: self._set_zoom("fitw"))
-        b_100 = QPushButton("100%"); b_100.clicked.connect(lambda: self._set_zoom("100"))
+        self.page_label.setProperty("class", "chip")
+        b_prev = QPushButton(); b_prev.setProperty("class", "icon")
+        b_prev.setIcon(svg_icon("chevron-left", size=16))
+        b_prev.setFixedSize(32, 32); b_prev.setToolTip("上一页")
+        b_prev.clicked.connect(lambda: self._nav_page(-1))
+        b_next = QPushButton(); b_next.setProperty("class", "icon")
+        b_next.setIcon(svg_icon("chevron-right", size=16))
+        b_next.setFixedSize(32, 32); b_next.setToolTip("下一页")
+        b_next.clicked.connect(lambda: self._nav_page(1))
+        seg = QFrame()
+        seg.setObjectName("segmented")
+        sh = QHBoxLayout(seg)
+        sh.setContentsMargins(3, 3, 3, 3)
+        sh.setSpacing(2)
+        self.btn_fitw = QPushButton("适应宽度")
+        self.btn_fitw.setCheckable(True); self.btn_fitw.setAutoExclusive(True)
+        self.btn_fitw.setChecked(True)
+        self.btn_fitw.clicked.connect(lambda: self._set_zoom("fitw"))
+        self.btn_100 = QPushButton("100%")
+        self.btn_100.setCheckable(True); self.btn_100.setAutoExclusive(True)
+        self.btn_100.clicked.connect(lambda: self._set_zoom("100"))
+        sh.addWidget(self.btn_fitw); sh.addWidget(self.btn_100)
         self.btn_open = QPushButton("用系统阅读器打开")
         self.btn_open.clicked.connect(lambda: self._open_external())
         self.btn_recompute = QPushButton("重新识别本张")
         self.btn_recompute.clicked.connect(lambda: self._recompute_current())
         ptool.addWidget(self.page_label)
+        ptool.addSpacing(2)
         ptool.addWidget(b_prev); ptool.addWidget(b_next)
-        ptool.addSpacing(12)
-        ptool.addWidget(b_fitw); ptool.addWidget(b_100)
+        ptool.addSpacing(6)
+        ptool.addWidget(seg)
         ptool.addStretch(1)
         self.btn_recompute.hide(); ptool.addWidget(self.btn_recompute)
         self.btn_open.hide(); ptool.addWidget(self.btn_open)
         rv.addLayout(ptool)
 
         self.scroll = QScrollArea()
+        self.scroll.setObjectName("previewScroll")
         self.scroll.setWidgetResizable(True)
         self.scroll.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.preview = QLabel("扫描文件夹后，这里预览发票")
+        self.preview = QLabel(
+            "<div style='text-align:center;'>"
+            "<p style='font-size:15px;color:#aeb9cc;margin:0 0 8px 0;'>把发票文件夹拖进窗口</p>"
+            "<p style='font-size:12px;color:#677287;margin:0;'>"
+            "或点左上角「添加」选择文件夹 / 从邮箱收取 · 支持 PDF / OFD / 图片 / 压缩包"
+            "</p></div>")
+        self.preview.setObjectName("preview")
         self.preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.preview.setWordWrap(True)
         self.scroll.setWidget(self.preview)
         rv.addWidget(self.scroll, 1)
         splitter.addWidget(right)
@@ -350,8 +424,6 @@ class MainWindow(QMainWindow):
             lambda: self._meta_changed("origin", self.edit_origin.text()))
         self.edit_dest.editingFinished.connect(
             lambda: self._meta_changed("dest", self.edit_dest.text()))
-        self.edit_seller.editingFinished.connect(
-            lambda: self._meta_changed("seller", self.edit_seller.text()))
         self.edit_note.editingFinished.connect(
             lambda: self._meta_changed("note", self.edit_note.text()))
 
@@ -361,9 +433,11 @@ class MainWindow(QMainWindow):
         self.progress.setFixedWidth(260)
         self.progress.hide()
         self.total_label = QLabel("")
+        self.total_label.setProperty("class", "total")
         self.statusBar().addWidget(self.status_text, 1)
         self.statusBar().addPermanentWidget(self.total_label)
         self.statusBar().addPermanentWidget(self.progress)
+        self._set_meta_enabled(False)          # 没选中票据时信息卡置灰
 
     @staticmethod
     def _load_app_logo():
@@ -771,6 +845,7 @@ class MainWindow(QMainWindow):
         self.rebuild_tree()
         self._refresh_totals()
         self._save_session()
+        self._set_meta_enabled(False)
         self.preview.setText("已清空")
 
     # ================================================================ 列表
@@ -780,9 +855,15 @@ class MainWindow(QMainWindow):
         for ti, (label, members) in enumerate(
                 trip_grouper.build_trip_tree(self.items, labels=self.trip_labels)):
             top = QTreeWidgetItem([label, "", "", "", ""])
+            top.setSizeHint(0, QSize(0, 40))
+            top.setTextAlignment(2, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            top.setTextAlignment(3, Qt.AlignmentFlag.AlignCenter | Qt.AlignmentFlag.AlignVCenter)
             f = top.font(0)
             f.setBold(True)
             top.setFont(0, f)
+            top.setForeground(0, QColor("#f1f5fb"))
+            top.setForeground(2, QColor("#c7d3ea"))
+            top.setForeground(3, QColor("#8b97ad"))
             top.setIcon(0, icons.icon_group())
             top.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsDropEnabled)
             top.setData(0, Qt.ItemDataRole.UserRole + 1, members[0].trip if members else -1)
@@ -796,6 +877,10 @@ class MainWindow(QMainWindow):
                     f"{it.amount:g}" if it.amount is not None else "?",
                     it.date.strftime("%m-%d") if it.date else "—",
                     ""])
+                child.setSizeHint(0, QSize(0, 38))
+                child.setTextAlignment(2, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                child.setTextAlignment(3, Qt.AlignmentFlag.AlignCenter | Qt.AlignmentFlag.AlignVCenter)
+                child.setTextAlignment(4, Qt.AlignmentFlag.AlignCenter | Qt.AlignmentFlag.AlignVCenter)
                 child.setToolTip(0, f"{it.display_name}\n{it.category} | {it.date} | ¥{it.amount}"
                                   + (f"\n{it.seller}" if it.seller else ""))
                 child.setToolTip(1, it.category)          # 类型列仅图标，悬浮显示类型名
@@ -808,11 +893,11 @@ class MainWindow(QMainWindow):
                 if it.kind == "manual":
                     child.setToolTip(0, "手工登记票据（无文件）")
                     for c in range(5):
-                        child.setForeground(c, Qt.GlobalColor.darkCyan)
+                        child.setForeground(c, QColor("#6fc7c7"))
                 elif it.convert_error and not it.pdf_path:
                     child.setToolTip(0, it.convert_error)
                     for c in range(5):
-                        child.setForeground(c, Qt.GlobalColor.darkYellow)
+                        child.setForeground(c, QColor("#e0a84c"))
                 child.setData(0, Qt.ItemDataRole.UserRole, it.uid)
                 top.addChild(child)
             # 汇总报销单的金额来自明细，不能重复计入段合计
@@ -894,7 +979,14 @@ class MainWindow(QMainWindow):
         self._load_meta(it)
         self._render_preview()
 
+    def _set_meta_enabled(self, on: bool):
+        for w in (self.cmb_cat, self.spin_amount, self.dt_date, self.edit_content,
+                  self.cmb_form, self.chk_print, self.edit_origin,
+                  self.edit_dest, self.edit_note):
+            w.setEnabled(on)
+
     def _load_meta(self, it: InvoiceItem):
+        self._set_meta_enabled(True)
         self._loading_meta = True
         self.cmb_cat.setCurrentText(it.category)
         self.spin_amount.setValue(it.amount if it.amount is not None else 0)
@@ -904,7 +996,6 @@ class MainWindow(QMainWindow):
         self.chk_print.setChecked(it.include_print)
         self.edit_origin.setText(it.origin)
         self.edit_dest.setText(it.dest)
-        self.edit_seller.setText(it.seller)
         self.edit_note.setText(it.note)
         self.btn_recompute.setVisible(it.kind != "manual")
         self.btn_open.setVisible(bool(it.has_file))
@@ -933,8 +1024,6 @@ class MainWindow(QMainWindow):
             it.origin = value.strip()
         elif field == "dest":
             it.dest = value.strip()
-        elif field == "seller":
-            it.seller = value.strip()
         elif field == "note":
             it.note = value.strip()
         sel = self.tree.selectedItems()
@@ -992,6 +1081,9 @@ class MainWindow(QMainWindow):
 
     def _set_zoom(self, mode):
         self.zoom_mode = mode
+        if hasattr(self, "btn_fitw"):
+            self.btn_fitw.setChecked(mode == "fitw")
+            self.btn_100.setChecked(mode == "100")
         self._render_preview()
 
     def _open_external(self):
@@ -1249,6 +1341,7 @@ class MainWindow(QMainWindow):
             self.current = None
             self.preview.setText("源文件已删除")
             self.btn_open.hide()
+            self._set_meta_enabled(False)
         self.rebuild_tree()
         self._refresh_totals()
         self._update_audit_badge(len(self._run_audit()))
@@ -1262,6 +1355,7 @@ class MainWindow(QMainWindow):
             self.current = None
             self.preview.setText("已移除")
             self.btn_open.hide()
+            self._set_meta_enabled(False)
         self.rebuild_tree()
         self._refresh_totals()
         self._save_session()

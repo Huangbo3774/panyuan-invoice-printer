@@ -40,9 +40,11 @@ class TestListUI:
         hdr = loaded.tree.header()
         from PySide6.QtWidgets import QHeaderView
         assert hdr.sectionResizeMode(0) == QHeaderView.ResizeMode.Stretch
-        assert hdr.sectionSize(4) <= 30          # 打印列：两个汉字宽（勾选框）
-        assert hdr.sectionSize(1) <= 36           # 类型列：仅图标
-        assert hdr.sectionSize(3) <= 72           # 日期列：MM-DD
+        assert [loaded.tree.headerItem().text(i) for i in range(5)] == [
+            "文件名", "发票类型", "发票金额", "发生日期", "打印"]
+        assert 40 <= hdr.sectionSize(4) <= 52      # 打印列：完整表头 + 勾选框
+        assert 72 <= hdr.sectionSize(1) <= 84      # 发票类型
+        assert 78 <= hdr.sectionSize(3) <= 90      # 发生日期
 
     def test_文件名去pdf后缀_日期短格式(self, loaded):
         top = loaded.tree.topLevelItem(0)

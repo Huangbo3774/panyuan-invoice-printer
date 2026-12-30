@@ -8,7 +8,7 @@
 
 [![下载 Windows 版](https://img.shields.io/badge/下载-Windows%20绿色版-blue?style=for-the-badge&logo=windows)](../../releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-341%20passing-brightgreen)]()
+[![Tests](https://img.shields.io/badge/tests-350%20passing-brightgreen)]()
 
 <!-- TODO: 放一张 5 秒演示 GIF：左边拖入发票文件夹，右边列表分组+台账生成（录屏工具：ScreenToGif）
 ![演示](docs/demo.gif) -->
@@ -29,7 +29,7 @@ py -3.11 -m pip install -r requirements.txt
 py -3.11 main.py                # 图形界面
 py -3.11 main.py --cli <目录>    # 无界面全流程
 py -3.11 make_fixtures.py       # 生成脱敏测试样例
-py -3.11 -m pytest tests -q     # 341 个测试
+py -3.11 -m pytest tests -q     # 350 个测试
 py -3.11 build_portable.py      # 打包绿色版
 ```
 
@@ -59,7 +59,8 @@ py -3.11 build_portable.py      # 打包绿色版
 - **零依赖解压**：ZIP（兼容国内工具 GBK 中文名）/ 7Z（py7zr）/ RAR（内置 RARLAB 官方 UnRAR.dll），全程静默无弹窗
 - **邮箱收取**：QQ/163/126 IMAP 只读拉取附件（`BODY.PEEK`，不改已读、不删邮件）；UID 增量 + 内容 sha256 去重；授权码用 Windows DPAPI 加密，仅存本机
 - **安全**：压缩包路径穿越防护；出错必弹框并写 `errors.log`
-- **测试**：pytest 341 例（单元/集成/GUI 离屏/冻结包端到端），`--run-frozen` 可测真实 exe
+- **界面（v2.0.0 重做）**：墨蓝深色主题 + 层次卡片；24 网格 Kubai 线性图标统一整套；完整表头、三行票据信息卡；柔和的圆角勾选框与 SVG 下拉箭头（不再整块蓝/黑方块）
+- **测试**：pytest 350 例（单元/集成/GUI 离屏/冻结包端到端），`--run-frozen` 可测真实 exe
 </details>
 
 ## ❓ 常见问题

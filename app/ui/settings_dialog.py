@@ -86,6 +86,8 @@ class SettingsDialog(QDialog):
         lay.addWidget(self.table, 1)
 
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Ok).setText("保存")
+        bb.button(QDialogButtonBox.Cancel).setText("取消")
         bb.accepted.connect(self._save)
         bb.rejected.connect(self.reject)
         lay.addWidget(bb)

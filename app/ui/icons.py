@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
-"""图标体系（v1.7.0 重做）：
-- 按钮/动作：lucide 线性 SVG（assets/icons），按主题色实时着色，风格统一
+"""图标体系（v2.0.0）：
+- 按钮/动作：Kubai 线性 SVG（24 网格，assets/icons），按主题色实时着色
 - 票据类型：系统彩色 emoji（Segoe UI Emoji，Win10/11 自带，零资源依赖）
 """
 from __future__ import annotations
@@ -34,7 +34,7 @@ EMOJI_MANUAL = "📝"
 EMOJI_REPORT = "📋"      # 汇总报销单
 EMOJI_GROUP = "🧳"       # 差旅分组（行李箱）
 
-_TEXT_COLOR = "#cdd2da"  # 工具栏图标默认色
+_TEXT_COLOR = "#c8d1e0"  # 工具栏图标默认色（与主题次级文字一致）
 _emoji_cache: dict[tuple, QIcon] = {}
 _svg_cache: dict[tuple, QIcon] = {}
 
