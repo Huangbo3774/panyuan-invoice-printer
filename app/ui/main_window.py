@@ -18,8 +18,8 @@ from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QCheckBox, QCombo
                                QFormLayout, QFrame, QHBoxLayout, QHeaderView,
                                QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox,
                                QProgressBar, QProgressDialog, QPushButton,
-                               QScrollArea, QSplitter, QToolBar, QTreeWidget,
-                               QTreeWidgetItem, QVBoxLayout, QWidget)
+                               QScrollArea, QSplitter, QTextEdit, QToolBar,
+                               QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from ..config import ALL_CATEGORIES, APP_NAME, APP_VERSION, Config
 from ..core import applog, ledger, mailbox, pipeline, renamer, trip_grouper
@@ -1460,7 +1460,7 @@ class MainWindow(QMainWindow):
         issues = self._run_audit()
         self._update_audit_badge(len(issues))
         dlg = QDialog(self)
-        dlg.setWindowTitle(f"台账自检 · 发现 {len(issues)} 处疑似缺失")
+        dlg.setWindowTitle(f"发票齐全检查 · 发现 {len(issues)} 处疑似缺失")
         v = QVBoxLayout(dlg)
         v.setContentsMargins(14, 12, 14, 12)
         if not issues:

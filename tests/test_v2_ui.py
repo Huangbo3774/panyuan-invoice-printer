@@ -100,4 +100,17 @@ class TestV2Ui:
         s.close()
 
     def test_版本号已到2(self):
-        assert config.APP_VERSION == "2.0.0"
+        assert config.APP_VERSION.startswith("2.0.")
+
+    def test_发票齐全检查弹窗不报未定义(self, qapp, cfg, monkeypatch):
+        """回归：v2.0.0 初版漏导入 QTextEdit，点「发票齐全检查」报 NameError"""
+        from types import SimpleNamespace
+        from PySide6.QtWidgets import QDialog
+        from app.ui.main_window import MainWindow
+        w = MainWindow()
+        w.items = [object()]
+        monkeypatch.setattr(w, "_run_audit", lambda: [
+            SimpleNamespace(kind="交通", trip_label="差旅01", message="缺返程")])
+        monkeypatch.setattr(QDialog, "exec", lambda self: 0)
+        w.act_audit()
+        w.close()

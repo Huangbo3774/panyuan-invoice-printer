@@ -32,4 +32,9 @@ class TestUserManual:
     def test_可重复生成幂等(self, tmp_path):
         a = generate_user_manual(str(tmp_path / "a.pdf"), "1")
         b = generate_user_manual(str(tmp_path / "b.pdf"), "1")
-        assert os.path.getsize(a) == os.path.getsize(b)
+        # PDF 内部随机 /ID 与时间戳会让字节数偶有差异，按内容比较才稳定
+        da, db = fitz.open(a), fitz.open(b)
+        assert len(da) == len(db) == 2
+        for i in range(2):
+            assert da[i].get_text() == db[i].get_text()
+        da.close(); db.close()
